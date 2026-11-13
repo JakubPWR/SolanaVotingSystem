@@ -5,27 +5,33 @@
  * Uzycie: npx ts-node scripts/generate-proof.ts
  *
  * Wymaga:
- *   - skompilowanego circuit: circuits/vote.wasm + vote.zkey
- *   - npm install snarkjs @noble/hashes
+ *   - skompilowanego circuit: circuits/build/vote.wasm + vote.zkey
+ *   - npm install snarkjs circomlibjs
  */
 
 import { groth16 } from "snarkjs";
-import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
+import { MerkleTree } from "./merkle-tree";
+import { getPoseidonHasher } from "./poseidon";
+import { createVoterIdentity, generatePrivKey, buildPathLocally } from "./voter";
+
+export { MerkleTree } from "./merkle-tree";
+
+export const TREE_LEVELS = 20;
 
 // ============================================================
 // Typy
 // ============================================================
 
 export interface VoteInput {
-  priv_key: string;        // klucz prywatny wyborcy (hex lub liczba)
-  vote: "0" | "1";        // glos
-  salt: string;            // losowy salt (hex)
-  merkle_path: string[];  // hasze siostrzane (20 elementow)
+  priv_key: string;         // klucz prywatny wyborcy (liczba dziesietna)
+  vote: "0" | "1";         // glos
+  salt: string;             // losowy salt
+  merkle_path: string[];   // hasze siostrzane (20 elementow)
   merkle_indices: string[];// 0/1 na kazdym poziomie (20 elementow)
-  merkle_root: string;    // publiczny root on-chain
-  vote_id: string;        // adres Poll PDA jako liczba
+  merkle_root: string;     // publiczny root on-chain
+  vote_id: string;         // adres Poll PDA jako liczba
 }
 
 export interface VoteProof {
@@ -51,32 +57,24 @@ export function serializeGroth16Proof(
   const result = new Uint8Array(256);
 
   // proof_a: G1 punkt (x, y) po 32B
-  const ax = hexToBytes32(BigInt(proof.pi_a[0]));
-  const ay = hexToBytes32(BigInt(proof.pi_a[1]));
-  result.set(ax, 0);
-  result.set(ay, 32);
+  result.set(hexToBytes32(BigInt(proof.pi_a[0])), 0);
+  result.set(hexToBytes32(BigInt(proof.pi_a[1])), 32);
 
-  // proof_b: G2 punkt (x0, x1, y0, y1) po 32B
-  // UWAGA: snarkjs zwraca [x1, x0] i [y1, y0] — odwracamy kolejnosc
-  const bx0 = hexToBytes32(BigInt(proof.pi_b[0][1]));
-  const bx1 = hexToBytes32(BigInt(proof.pi_b[0][0]));
-  const by0 = hexToBytes32(BigInt(proof.pi_b[1][1]));
-  const by1 = hexToBytes32(BigInt(proof.pi_b[1][0]));
-  result.set(bx0, 64);
-  result.set(bx1, 96);
-  result.set(by0, 128);
-  result.set(by1, 160);
+  // proof_b: G2 punkt — syscall oczekuje x.c1 || x.c0 || y.c1 || y.c0,
+  // snarkjs zwraca [[x.c0, x.c1], [y.c0, y.c1]] — odwracamy kolejnosc w parach
+  result.set(hexToBytes32(BigInt(proof.pi_b[0][1])), 64);
+  result.set(hexToBytes32(BigInt(proof.pi_b[0][0])), 96);
+  result.set(hexToBytes32(BigInt(proof.pi_b[1][1])), 128);
+  result.set(hexToBytes32(BigInt(proof.pi_b[1][0])), 160);
 
   // proof_c: G1 punkt (x, y) po 32B
-  const cx = hexToBytes32(BigInt(proof.pi_c[0]));
-  const cy = hexToBytes32(BigInt(proof.pi_c[1]));
-  result.set(cx, 192);
-  result.set(cy, 224);
+  result.set(hexToBytes32(BigInt(proof.pi_c[0])), 192);
+  result.set(hexToBytes32(BigInt(proof.pi_c[1])), 224);
 
   return result;
 }
 
-function hexToBytes32(value: bigint): Uint8Array {
+export function hexToBytes32(value: bigint): Uint8Array {
   const hex = value.toString(16).padStart(64, "0");
   const bytes = new Uint8Array(32);
   for (let i = 0; i < 32; i++) {
@@ -103,25 +101,19 @@ export async function generateVoteProof(input: VoteInput): Promise<VoteProof> {
 
   if (!fs.existsSync(wasmPath) || !fs.existsSync(zkeyPath)) {
     throw new Error(
-      "Nie znaleziono plikow circuit. Uruchom najpierw: npm run build:circuit"
+      "Nie znaleziono plikow circuit. Uruchom najpierw: bash circuits/setup-circuit.sh"
     );
   }
 
   console.log("Generowanie ZK proof...");
   const startTime = Date.now();
 
-  const { proof, publicSignals } = await groth16.fullProve(
-    input,
-    wasmPath,
-    zkeyPath
-  );
+  const { proof, publicSignals } = await groth16.fullProve(input, wasmPath, zkeyPath);
 
-  const elapsed = Date.now() - startTime;
-  console.log(`Proof wygenerowany w ${elapsed}ms`);
-  console.log("Publiczne sygnaly:", publicSignals);
+  console.log(`Proof wygenerowany w ${Date.now() - startTime}ms`);
 
-  // publicSignals = [nullifier, vote_commitment]
-  // (merkle_root i vote_id sa public inputs, nie outputs)
+  // publicSignals = [nullifier, vote_commitment, merkle_root, vote_id]
+  // (najpierw outputs, potem public inputs — ta sama kolejnosc co VK_IC w programie)
   const [nullifierStr, voteCommitmentStr] = publicSignals;
 
   return {
@@ -133,104 +125,35 @@ export async function generateVoteProof(input: VoteInput): Promise<VoteProof> {
 }
 
 // ============================================================
-// Budowanie Merkle tree (off-chain, przed glosowaniem)
-// ============================================================
-
-/**
- * Uproszczona implementacja Merkle tree z Poseidon hash.
- * W produkcji uzyj: @zk-kit/incremental-merkle-tree
- */
-export class SimpleMerkleTree {
-  private levels: number;
-  private leaves: bigint[];
-  private zeros: bigint[];
-  private tree: bigint[][];
-
-  constructor(levels: number) {
-    this.levels = levels;
-    this.leaves = [];
-    // Wartosci domyslne dla pustych lisci (Poseidon(0))
-    this.zeros = this.computeZeros(levels);
-    this.tree = Array.from({ length: levels + 1 }, () => []);
-  }
-
-  private computeZeros(levels: number): bigint[] {
-    const zeros: bigint[] = [0n];
-    for (let i = 1; i <= levels; i++) {
-      // W produkcji: zeros[i] = poseidon([zeros[i-1], zeros[i-1]])
-      zeros.push(BigInt(`0x` + crypto.createHash("sha256")
-        .update(zeros[i-1].toString())
-        .digest("hex")));
-    }
-    return zeros;
-  }
-
-  addLeaf(privKey: bigint): number {
-    // W produkcji: leaf = poseidon([privKey])
-    const leaf = BigInt(`0x` + crypto.createHash("sha256")
-      .update(privKey.toString())
-      .digest("hex")) % (2n ** 254n);
-    this.leaves.push(leaf);
-    return this.leaves.length - 1;
-  }
-
-  getRoot(): bigint {
-    if (this.leaves.length === 0) return this.zeros[this.levels];
-    // Uproszczone — w produkcji pelna implementacja Poseidon Merkle tree
-    return this.leaves.reduce((a, b) => (a ^ b) % (2n ** 254n));
-  }
-
-  getMerklePath(index: number): { path: bigint[]; indices: number[] } {
-    const pathElements: bigint[] = [];
-    const pathIndices: number[] = [];
-
-    let currentIndex = index;
-    for (let level = 0; level < this.levels; level++) {
-      const isRight = currentIndex % 2 === 1;
-      const siblingIndex = isRight ? currentIndex - 1 : currentIndex + 1;
-      pathElements.push(this.leaves[siblingIndex] ?? this.zeros[level]);
-      pathIndices.push(isRight ? 1 : 0);
-      currentIndex = Math.floor(currentIndex / 2);
-    }
-
-    return { path: pathElements, indices: pathIndices };
-  }
-}
-
-// ============================================================
 // Przykladowe uzycie (demo)
 // ============================================================
 
 async function demo() {
   console.log("=== Demo: Generowanie proof dla glosowania ===\n");
+  const hash = await getPoseidonHasher();
 
-  // 1. Budowanie Merkle tree z listą wyborcow
-  const tree = new SimpleMerkleTree(20);
-  const voterPrivKey = BigInt("0x" + crypto.randomBytes(31).toString("hex"));
-  const voterIndex = tree.addLeaf(voterPrivKey);
-  console.log(`Wyborca dodany do drzewa (index: ${voterIndex})`);
+  // 1. Wyborca: klucz zostaje u niego, organizatorowi oddaje tylko lisc
+  const me = createVoterIdentity(hash);
+  const otherLeaves = Array.from({ length: 3 }, () => createVoterIdentity(hash).leaf);
 
-  // 2. Przygotowanie danych
-  const root = tree.getRoot();
-  const { path, indices } = tree.getMerklePath(voterIndex);
-  const salt = BigInt("0x" + crypto.randomBytes(31).toString("hex"));
-  const voteId = BigInt("0x1234567890abcdef"); // adres Poll PDA
+  // 2. Organizator: buduje drzewo z samych lisci i publikuje root
+  const publicLeaves = [me.leaf, ...otherLeaves];
+  const root = MerkleTree.fromLeaves(TREE_LEVELS, hash, publicLeaves).getRoot();
+
+  // 3. Wyborca: odbudowuje drzewo lokalnie z publicznej listy i bierze swoja sciezke
+  const { path: merklePath, indices } =
+    buildPathLocally(me, publicLeaves, TREE_LEVELS, hash, root);
 
   const input: VoteInput = {
-    priv_key:       voterPrivKey.toString(),
+    priv_key:       me.privKey.toString(),
     vote:           "1",
-    salt:           salt.toString(),
-    merkle_path:    path.map(p => p.toString()),
-    merkle_indices: indices.map(i => i.toString()),
+    salt:           generatePrivKey().toString(),
+    merkle_path:    merklePath.map((p) => p.toString()),
+    merkle_indices: indices.map((i) => i.toString()),
     merkle_root:    root.toString(),
-    vote_id:        voteId.toString(),
+    vote_id:        BigInt("0x1234567890abcd").toString(), // przyklad: 7 bajtow adresu Poll PDA
   };
 
-  console.log("\nInput dla circuit:");
-  console.log("  merkle_root:", root.toString(16).slice(0, 16) + "...");
-  console.log("  vote:       ", input.vote);
-
-  // 3. Generowanie proof (wymaga skompilowanego circuit)
   try {
     const voteProof = await generateVoteProof(input);
     console.log("\nProof wygenerowany:");

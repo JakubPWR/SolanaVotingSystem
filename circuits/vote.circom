@@ -12,6 +12,10 @@ include "node_modules/circomlib/circuits/comparators.circom";
 ///   2. Nullifier = Poseidon(priv_key, vote_id)  — deterministyczny, unikalny
 ///   3. Vote in {0, 1}                            — glos jest binarny
 ///   4. vote_commitment = Poseidon(vote, salt)    — commitment wiaze glos z saltem
+///   5. merkle_indices[i] in {0, 1}               — kierunek na sciezce jest bitem
+///
+/// Lisc drzewa = Poseidon(priv_key). Wyborca liczy go u siebie i przekazuje
+/// organizatorowi TYLKO lisc — organizator nigdy nie widzi priv_key.
 ///
 /// @param levels  Glebokos drzewa Merkle (20 = do 2^20 ~ 1M wyborcow)
 
@@ -19,7 +23,7 @@ template AnonVote(levels) {
 
     // ---- PRYWATNE WEJSCIA (witness — tylko prover je zna) ----
 
-    /// Klucz prywatny wyborcy (256-bitowa liczba w polu BN254)
+    /// Klucz prywatny wyborcy (liczba w polu BN254). Nigdy nie opuszcza urzadzenia wyborcy.
     signal input priv_key;
 
     /// Glos: 0 (przeciw) lub 1 (za)
@@ -80,12 +84,13 @@ template AnonVote(levels) {
     // Algorytm:
     //   - Zaczynamy od liscia = Poseidon(priv_key)
     //   - Na kazdym poziomie:
+    //       * merkle_indices[i] musi byc bitem (Constraint 5)
     //       * Mux1 wybiera kolejnosc (lewo/prawo) na podstawie merkle_indices[i]
     //       * Obliczamy hash pary: Poseidon(left, right)
     //   - Finalny hash musi zgadzac sie z publicznym merkle_root
     // ============================================================
 
-    // Lisc = hash klucza publicznego wyborcy
+    // Lisc = Poseidon(priv_key) — ta sama wartosc, ktora wyborca przekazal organizatorowi
     component leaf_hash = Poseidon(1);
     leaf_hash.inputs[0] <== priv_key;
 
@@ -100,6 +105,16 @@ template AnonVote(levels) {
     component mux_right[levels];
 
     for (var i = 0; i < levels; i++) {
+        // ------------------------------------------------------------
+        // Constraint 5: merkle_indices[i] in {0, 1}
+        //
+        // Mux1 NIE sprawdza, czy s jest bitem — liczy (c[1] - c[0]) * s + c[0]
+        // dla dowolnego s. Bez tej linii atakujacy moze dobrac s i sibling tak,
+        // zeby na ostatnim poziomie dostac prawdziwe dzieci roota (L*, R*),
+        // i "udowodnic" czlonkostwo z dowolnym priv_key (wielokrotne glosy).
+        // ------------------------------------------------------------
+        merkle_indices[i] * (merkle_indices[i] - 1) === 0;
+
         // Mux1: out = s ? c[1] : c[0]
         // mux_left:  s=0 => current po lewej,  s=1 => sibling po lewej
         mux_left[i] = Mux1();
@@ -137,7 +152,7 @@ component main {
 //   nullifier Poseidon:    ~240 constraints
 //   commitment Poseidon:   ~240 constraints
 //   leaf Poseidon:         ~240 constraints
-//   20x poziom Merkle:     20 * ~480 = ~9600 constraints
-//   Lacznie:               ~10 320 constraints
+//   20x poziom Merkle:     20 * (~480 + 1 bit check) = ~9620 constraints
+//   Lacznie:               ~10 340 constraints (nadal < 2^14 = 16 384)
 //   Czas prove (laptop):   ~2-3 sekundy
-//   Weryfikacja on-chain:  ~300 000 CU
+//   Weryfikacja on-chain:  ~300 000 CU (bez zmian — liczba wejsc publicznych ta sama)
