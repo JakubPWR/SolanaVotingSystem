@@ -6,6 +6,7 @@ pub mod vk;
 pub mod vk_constants;
 
 use anchor_lang::system_program;
+use solana_program::poseidon;
 
 use state::*;
 use errors::VotingError;
@@ -50,6 +51,9 @@ pub mod voting_zk {
         poll.merkle_root      = merkle_root;
         poll.vote_commitments = Vec::new();
         poll.total_votes      = 0;
+        poll.votes_yes        = 0;
+        poll.votes_no         = 0;
+        poll.revealed         = 0;
         poll.is_open          = true;
         poll.bump             = ctx.bumps.poll;
 
@@ -114,20 +118,13 @@ pub mod voting_zk {
 
         // --- Zwrot kosztow dla platnika z depozytu Poll ---
         // Platnik (wyborca albo relayer) zaplacil oplate za podpis i rent konta
-        // nullifiera. Oddajemy mu to z depozytu, ale nigdy ponizej rentu Poll.
-        // Brak depozytu NIE blokuje glosu — zwrot jest wtedy mniejszy albo zerowy.
-        let rent       = Rent::get()?;
-        let poll_info  = poll.to_account_info();
-        let reserve    = rent.minimum_balance(poll_info.data_len());
-        let available  = poll_info.lamports().saturating_sub(reserve);
-        let owed       = rent.minimum_balance(NullifierAccount::LEN) + TX_FEE_REFUND;
-        let refund     = owed.min(available);
-        if refund > 0 {
-            // Poll nalezy do programu, wiec program moze bezposrednio zmniejszyc
-            // jego saldo; zwiekszyc saldo mozna dowolnemu kontu.
-            **poll_info.try_borrow_mut_lamports()? -= refund;
-            **ctx.accounts.payer.to_account_info().try_borrow_mut_lamports()? += refund;
-        }
+        // nullifiera. Brak depozytu NIE blokuje glosu — zwrot jest wtedy mniejszy albo zerowy.
+        let owed   = Rent::get()?.minimum_balance(NullifierAccount::LEN) + TX_FEE_REFUND;
+        let refund = refund_payer(
+            &poll.to_account_info(),
+            &ctx.accounts.payer.to_account_info(),
+            owed,
+        )?;
 
         emit!(VoteCast {
             poll:            poll.key(),
@@ -141,32 +138,67 @@ pub mod voting_zk {
     }
 
     /// Ujawnienie glosu po zamknieciu glosowania.
-    /// Wyborca ujawnia (vote, salt) — program weryfikuje ze Poseidon(vote,salt) == commitment.
+    ///
+    /// Uprawnieniem jest znajomosc (vote, salt) — NIE portfel. Transakcje moze wiec
+    /// wyslac ktokolwiek (w praktyce relayer), dzieki czemu portfel wyborcy nie
+    /// laczy sie z trescia glosu. Program:
+    ///   1. liczy commitment = Poseidon(vote, salt) — ten sam hash co w obwodzie,
+    ///   2. szuka go wsrod NIEUJAWNIONYCH commitmentow w Poll,
+    ///   3. oznacza go jako ujawniony (bit w `revealed`) i dolicza glos do wyniku,
+    ///   4. zwraca platnikowi oplate z depozytu Poll.
     pub fn reveal_vote(
         ctx:  Context<RevealVote>,
         vote: u8,
         salt: [u8; 32],
     ) -> Result<()> {
-        require!(!ctx.accounts.poll.is_open, VotingError::PollClosed);
-        require!(vote == 0 || vote == 1, VotingError::InvalidProof);
+        let poll = &mut ctx.accounts.poll;
+        require!(!poll.is_open, VotingError::PollStillOpen);
+        require!(vote <= 1, VotingError::InvalidVote);
+        // Syscall Poseidona odrzuca wejscia >= r, ale on-chain zwraca tylko ogolny
+        // kod bledu — sprawdzamy wiec sami, zeby blad byl jednoznaczny.
+        // Tablice bajtow big-endian tej samej dlugosci porownuja sie jak liczby.
+        require!(salt < vk::BN254_SCALAR_MODULUS, VotingError::InvalidSalt);
 
-        // Weryfikacja: Poseidon(vote, salt) == commitment zapisany on-chain
-        // UWAGA: W produkcji uzywamy prawdziwego Poseidon hash.
-        // Ponizej uproszczona weryfikacja dla testu — zastap implementacja Poseidon.
-        let commitment = ctx.accounts.vote_reveal.commitment;
-        let mut expected = [0u8; 32];
-        expected[0]  = vote;
-        expected[1..].copy_from_slice(&salt[1..]);
-        // TODO: zastap: expected = poseidon([vote as field, salt as field])
-        require!(commitment == expected, VotingError::InvalidProof);
+        // Poseidon(vote, salt) — wejscia jako 32-bajtowe liczby big-endian,
+        // jak publiczne sygnaly obwodu (fieldToBytes32 w kliencie).
+        let mut vote_be = [0u8; 32];
+        vote_be[31] = vote;
+        let commitment = poseidon::hashv(
+            poseidon::Parameters::Bn254X5,
+            poseidon::Endianness::BigEndian,
+            &[&vote_be, &salt],
+        )
+        .map_err(|_| error!(VotingError::CryptoError))?
+        .to_bytes();
 
-        let reveal      = &mut ctx.accounts.vote_reveal;
-        reveal.vote     = vote;
-        reveal.revealed = true;
+        // Pierwszy pasujacy i jeszcze nieujawniony commitment
+        let revealed = poll.revealed;
+        let index = poll
+            .vote_commitments
+            .iter()
+            .enumerate()
+            .position(|(i, c)| *c == commitment && revealed & (1u64 << i) == 0)
+            .ok_or(error!(VotingError::CommitmentNotFound))?;
+
+        poll.revealed |= 1u64 << index;
+        if vote == 1 {
+            poll.votes_yes += 1;
+        } else {
+            poll.votes_no += 1;
+        }
+
+        // Ujawnienie nie tworzy konta — zwracamy tylko oplate za podpis
+        let refund = refund_payer(
+            &poll.to_account_info(),
+            &ctx.accounts.payer.to_account_info(),
+            TX_FEE_REFUND,
+        )?;
 
         emit!(VoteRevealed {
-            poll: ctx.accounts.poll.key(),
+            poll: poll.key(),
+            commitment,
             vote,
+            refund,
         });
 
         Ok(())
@@ -188,6 +220,25 @@ pub mod voting_zk {
 
         Ok(())
     }
+}
+
+/// Przesuwa do `owed` lamportow z depozytu Poll do platnika, nigdy nie schodzac
+/// ponizej rentu Poll. Zwraca faktycznie zwrocona kwote (moze byc 0).
+fn refund_payer<'info>(
+    poll:  &AccountInfo<'info>,
+    payer: &AccountInfo<'info>,
+    owed:  u64,
+) -> Result<u64> {
+    let reserve   = Rent::get()?.minimum_balance(poll.data_len());
+    let available = poll.lamports().saturating_sub(reserve);
+    let refund    = owed.min(available);
+    if refund > 0 {
+        // Poll nalezy do programu, wiec program moze bezposrednio zmniejszyc
+        // jego saldo; zwiekszyc saldo mozna dowolnemu kontu.
+        **poll.try_borrow_mut_lamports()?  -= refund;
+        **payer.try_borrow_mut_lamports()? += refund;
+    }
+    Ok(refund)
 }
 
 // ============================================================
@@ -242,23 +293,16 @@ pub struct CastVote<'info> {
 
 #[derive(Accounts)]
 pub struct RevealVote<'info> {
-    /// Tylko platnik oplat i rentu — uprawnieniem do ujawnienia jest znajomosc salt.
+    /// Tylko platnik oplaty — uprawnieniem do ujawnienia jest znajomosc salt.
     #[account(mut)]
     pub payer: Signer<'info>,
 
-    pub poll: Account<'info, Poll>,
-
     #[account(
-        init,
-        payer = payer,
-        space = VoteReveal::LEN,
-        // TODO(reveal_vote): seedy powinny byc po commitmencie, nie po platniku
-        seeds = [b"reveal", poll.key().as_ref(), payer.key().as_ref()],
-        bump
+        mut,
+        seeds = [b"poll", poll.authority.as_ref()],
+        bump  = poll.bump
     )]
-    pub vote_reveal: Account<'info, VoteReveal>,
-
-    pub system_program: Program<'info, System>,
+    pub poll: Account<'info, Poll>,
 }
 
 #[derive(Accounts)]
@@ -297,8 +341,11 @@ pub struct VoteCast {
 
 #[event]
 pub struct VoteRevealed {
-    pub poll: Pubkey,
-    pub vote: u8,
+    pub poll:       Pubkey,
+    pub commitment: [u8; 32],
+    pub vote:       u8,
+    /// Lamporty zwrocone platnikowi z depozytu Poll
+    pub refund:     u64,
 }
 
 #[event]

@@ -18,4 +18,12 @@ pub enum VotingError {
     PollFull,
     #[msg("Glosowanie jest juz otwarte")]
     PollAlreadyOpen,
+    #[msg("Glosowanie jest jeszcze otwarte — ujawnianie glosow dopiero po zamknieciu")]
+    PollStillOpen,
+    #[msg("Glos musi byc 0 albo 1")]
+    InvalidVote,
+    #[msg("Brak nieujawnionego glosu o takim commitmencie (zly salt/glos albo glos juz ujawniony)")]
+    CommitmentNotFound,
+    #[msg("Salt nie jest poprawnym elementem pola BN254 (>= modul)")]
+    InvalidSalt,
 }
