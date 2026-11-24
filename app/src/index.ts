@@ -42,6 +42,7 @@ import {
   createReceipt, defaultReceiptDir, loadReceipt, saveReceipt, updateReceipt,
 } from "../../scripts/vote-receipt";
 import { relayReveal, relayVote } from "../../scripts/relayer-client";
+import { voteIdFromPoll } from "../../scripts/vote-id";
 import { startRelayer, RunningRelayer } from "../../relayer/server";
 
 // ============================================================
@@ -180,8 +181,8 @@ async function main() {
 
     const vote = 1 as const;
     const salt = generatePrivKey();
-    // = vk::vote_id_from_poll w programie (pierwsze 7 bajtow adresu Poll)
-    const voteId = BigInt("0x" + pollPda.toBuffer().toString("hex").slice(0, 14));
+    // vote_id wiaze dowod z TYM glosowaniem (= vk::vote_id_from_poll w programie)
+    const voteId = voteIdFromPoll(pollPda);
 
     const proof = await generateVoteProof({
       priv_key:       me.privKey.toString(),

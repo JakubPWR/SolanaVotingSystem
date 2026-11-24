@@ -42,14 +42,55 @@ pub const BN254_SCALAR_MODULUS: [u8; 32] = [
 
 // --- vote_id: wiaze dowod z konkretnym glosowaniem ---
 
-/// Liczy `vote_id` z adresu Poll PDA.
-/// MUSI odpowiadac klientowi (app/src/index.ts):
-///   BigInt("0x" + pollPda.toBuffer().toString("hex").slice(0, 14))
-/// czyli pierwsze 7 bajtow adresu jako liczba big-endian.
+/// Ile bajtow adresu Poll trafia do `vote_id`.
+///
+/// 31 bajtow = 248 bitow < r (~2^254), wiec wynik jest zawsze poprawnym elementem
+/// pola bez redukcji modulo. Pelne 32 bajty moglyby przekroczyc r.
+///
+/// Wczesniej bylo 7 bajtow (56 bitow): dwa glosowania o adresach z tym samym
+/// poczatkiem mialy ten sam vote_id, czyli ten sam nullifier wyborcy (laczenie
+/// wyborcow miedzy glosowaniami) i wzajemnie wazne dowody (przenoszenie glosow).
+/// Celowe dobranie takiego adresu wymagalo ~2^56 prob; teraz ~2^248.
+pub const VOTE_ID_BYTES: usize = 31;
+
+/// Liczy `vote_id` z adresu Poll PDA: pierwsze 31 bajtow adresu jako liczba big-endian.
+/// MUSI odpowiadac klientowi: `voteIdFromPoll` w scripts/vote-id.ts.
 pub fn vote_id_from_poll(poll: &Pubkey) -> [u8; 32] {
     let mut out = [0u8; 32];
-    out[25..].copy_from_slice(&poll.to_bytes()[..7]);
+    out[32 - VOTE_ID_BYTES..].copy_from_slice(&poll.to_bytes()[..VOTE_ID_BYTES]);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vote_id_to_31_bajtow_adresu_big_endian() {
+        let bytes: [u8; 32] = core::array::from_fn(|i| (i as u8) + 1); // 0x01..0x20
+        let id = vote_id_from_poll(&Pubkey::new_from_array(bytes));
+        assert_eq!(id[0], 0, "najstarszy bajt zerowy — wynik < 2^248 < r");
+        assert_eq!(&id[1..], &bytes[..31]);
+    }
+
+    #[test]
+    fn vote_id_zawsze_mniejszy_od_modulu_pola() {
+        let id = vote_id_from_poll(&Pubkey::new_from_array([0xff; 32]));
+        assert!(id < BN254_SCALAR_MODULUS);
+    }
+
+    #[test]
+    fn adresy_rozne_dopiero_po_7_bajcie_maja_rozne_vote_id() {
+        // Dokladnie przypadek, ktory przy 7 bajtach dawal kolizje
+        let mut a = [0xab; 32];
+        let mut b = [0xab; 32];
+        a[20] = 0x01;
+        b[20] = 0x02;
+        assert_ne!(
+            vote_id_from_poll(&Pubkey::new_from_array(a)),
+            vote_id_from_poll(&Pubkey::new_from_array(b))
+        );
+    }
 }
 
 // --- Operacje na punktach G1 (syscalle Solany) ---
