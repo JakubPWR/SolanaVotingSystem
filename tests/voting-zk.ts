@@ -13,6 +13,9 @@ import { Program, AnchorError } from "@coral-xyz/anchor";
 import { VotingZk } from "../target/types/voting_zk";
 import { assert } from "chai";
 import * as crypto from "crypto";
+import { MerkleTree, generateVoteProof, hexToBytes32, TREE_LEVELS } from "../scripts/generate-proof";
+import { getPoseidonHasher } from "../scripts/poseidon";
+import { createVoterIdentity, generatePrivKey, buildPathLocally } from "../scripts/voter";
 
 describe("voting-zk", () => {
   const provider = anchor.AnchorProvider.env();
@@ -300,6 +303,120 @@ describe("voting-zk", () => {
           `Nieoczekiwany blad: ${err.message}`
         );
       }
+    });
+  });
+
+  // ----------------------------------------------------------------
+  // Test 5: Szczesliwa sciezka — prawdziwy dowod Groth16
+  // ----------------------------------------------------------------
+  describe("cast_vote: szczesliwa sciezka (prawdziwy ZK proof)", () => {
+    // Poll PDA = [b"poll", authority], wiec kazdy test z nowym glosowaniem
+    // potrzebuje osobnego organizatora
+    const organizer = anchor.web3.Keypair.generate();
+    let poll3Pda: anchor.web3.PublicKey;
+
+    before(async () => {
+      const sig = await provider.connection.requestAirdrop(
+        organizer.publicKey,
+        2 * anchor.web3.LAMPORTS_PER_SOL
+      );
+      await provider.connection.confirmTransaction(sig);
+
+      [poll3Pda] = anchor.web3.PublicKey.findProgramAddressSync(
+        [Buffer.from("poll"), organizer.publicKey.toBuffer()],
+        program.programId
+      );
+    });
+
+    after(async () => {
+      // snarkjs (ffjavascript) trzyma krzywa BN128 z pula workerow w globalThis.curve_bn128.
+      // Bez terminate() workery trzymaja event loop i mocha nigdy sie nie konczy
+      // (anchor test wisi z dzialajacym walidatorem).
+      const curve = (globalThis as any).curve_bn128;
+      if (curve) await curve.terminate();
+    });
+
+    it("poprawny dowod zostaje przyjety: total_votes == 1, nullifier zapisany", async () => {
+      const hash = await getPoseidonHasher();
+
+      // Wyborca: klucz zostaje u niego, organizator dostaje tylko liscie
+      const me = createVoterIdentity(hash);
+      const leaves = [
+        ...Array.from({ length: 3 }, () => createVoterIdentity(hash).leaf),
+        me.leaf, // nie na indeksie 0 — sciezka ma mieszane bity kierunku
+        ...Array.from({ length: 4 }, () => createVoterIdentity(hash).leaf),
+      ];
+
+      // Organizator: drzewo z lisci, root on-chain
+      const root = MerkleTree.fromLeaves(TREE_LEVELS, hash, leaves).getRoot();
+      const rootBytes = Array.from(hexToBytes32(root));
+
+      await program.methods
+        .initializePoll(rootBytes)
+        .accounts({
+          authority:     organizer.publicKey,
+          poll:          poll3Pda,
+          systemProgram: anchor.web3.SystemProgram.programId,
+        })
+        .signers([organizer])
+        .rpc();
+
+      // Wyborca: sciezka liczona lokalnie z publicznej listy lisci
+      const { path: merklePath, indices } =
+        buildPathLocally(me, leaves, TREE_LEVELS, hash, root);
+
+      // vote_id = pierwsze 7 bajtow adresu Poll (jak vk::vote_id_from_poll)
+      const voteId = BigInt("0x" + poll3Pda.toBuffer().toString("hex").slice(0, 14));
+
+      const proof = await generateVoteProof({
+        priv_key:       me.privKey.toString(),
+        vote:           "1",
+        salt:           generatePrivKey().toString(),
+        merkle_path:    merklePath.map((p) => p.toString()),
+        merkle_indices: indices.map((i) => i.toString()),
+        merkle_root:    root.toString(),
+        vote_id:        voteId.toString(),
+      });
+
+      const [nullifierPda] = anchor.web3.PublicKey.findProgramAddressSync(
+        [Buffer.from("nullifier"), poll3Pda.toBuffer(), Buffer.from(proof.nullifier)],
+        program.programId
+      );
+
+      // Weryfikacja Groth16 (pairing alt_bn128) przekracza domyslne 200k CU
+      await program.methods
+        .castVote(
+          Array.from(proof.proofBytes),
+          Array.from(proof.nullifier),
+          rootBytes,
+          Array.from(proof.voteCommitment),
+        )
+        .accounts({
+          voter:            organizer.publicKey,
+          poll:             poll3Pda,
+          nullifierAccount: nullifierPda,
+          systemProgram:    anchor.web3.SystemProgram.programId,
+        })
+        .preInstructions([
+          anchor.web3.ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }),
+        ])
+        .signers([organizer])
+        .rpc();
+
+      const poll = await program.account.poll.fetch(poll3Pda);
+      assert.equal(poll.totalVotes.toNumber(), 1, "total_votes powinno byc 1");
+      assert.deepEqual(
+        poll.voteCommitments[0],
+        Array.from(proof.voteCommitment),
+        "Zapisany commitment niezgodny z dowodem"
+      );
+
+      const nullifierInfo = await provider.connection.getAccountInfo(nullifierPda);
+      assert.isNotNull(nullifierInfo, "Konto nullifiera powinno istniec");
+      assert.equal(nullifierInfo!.owner.toBase58(), program.programId.toBase58());
+
+      const nullifierAcc = await program.account.nullifierAccount.fetch(nullifierPda);
+      assert.deepEqual(nullifierAcc.nullifier, Array.from(proof.nullifier));
     });
   });
 });

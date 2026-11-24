@@ -17,7 +17,7 @@ include "node_modules/circomlib/circuits/comparators.circom";
 /// Lisc drzewa = Poseidon(priv_key). Wyborca liczy go u siebie i przekazuje
 /// organizatorowi TYLKO lisc — organizator nigdy nie widzi priv_key.
 ///
-/// @param levels  Glebokos drzewa Merkle (20 = do 2^20 ~ 1M wyborcow)
+/// @param levels  Glebokosc drzewa Merkle (6 = do 2^6 = 64 wyborcow)
 
 template AnonVote(levels) {
 
@@ -140,19 +140,18 @@ template AnonVote(levels) {
     computed[levels] === merkle_root;
 }
 
-// Instancja dla drzewa glebokosci 20 (~1 milion uprawnionych wyborcow)
+// Instancja dla drzewa glebokosci 6 (do 64 uprawnionych wyborcow)
 // Publiczne inputy: merkle_root, vote_id
-// Prywatne: priv_key, vote, salt, merkle_path[20], merkle_indices[20]
+// Prywatne: priv_key, vote, salt, merkle_path[6], merkle_indices[6]
 component main {
     public [merkle_root, vote_id]
-} = AnonVote(20);
+} = AnonVote(6);
 
-// Szacowany koszt:
-//   vote binary check:     1 constraint
-//   nullifier Poseidon:    ~240 constraints
-//   commitment Poseidon:   ~240 constraints
-//   leaf Poseidon:         ~240 constraints
-//   20x poziom Merkle:     20 * (~480 + 1 bit check) = ~9620 constraints
-//   Lacznie:               ~10 340 constraints (nadal < 2^14 = 16 384)
-//   Czas prove (laptop):   ~2-3 sekundy
-//   Weryfikacja on-chain:  ~300 000 CU (bez zmian — liczba wejsc publicznych ta sama)
+// Koszt (zmierzony: snarkjs r1cs info circuits/build/vote.r1cs):
+//   Lacznie:               4 570 constraints (2179 nieliniowych + 2391 liniowych)
+//                          < 2^13 = 8 192, wiec wystarcza ptau 2^13 lub wiekszy
+//   Na poziom Merkle:      ~519 constraints (Poseidon(2) + 2x Mux1 + bit check)
+//   Czesc stala:           ~1 460 constraints (nullifier, commitment, leaf, vote check)
+//   Dla porownania glebokosc 20: 11 830 constraints
+//   Czas prove (laptop):   ~270 ms (snarkjs groth16.fullProve, po rozgrzaniu; glebokosc 20: ~510 ms)
+//   Weryfikacja on-chain:  ~300 000 CU (bez zmian — zalezy od liczby wejsc publicznych, nie od glebokosci)

@@ -46,7 +46,7 @@ cp "$BUILD_DIR/${CIRCUIT_NAME}_js/$CIRCUIT_NAME.wasm" "$BUILD_DIR/$CIRCUIT_NAME.
 
 # ---------- Krok 3: Powers of Tau (Phase 1) ----------
 echo "[3/8] Pobieranie Powers of Tau (Phase 1)..."
-# Oficjalny plik ptau od Hermez (~170MB, N=2^17 > ~10320 constraints)
+# Oficjalny plik ptau od Hermez (~170MB, N=2^17 >> 4570 constraints)
 PTAU_FILE="$BUILD_DIR/pot17_final.ptau"
 # Usun uszkodzony / niepelny plik (np. strone bledu zamiast ptau)
 if [ -f "$PTAU_FILE" ] && [ "$(wc -c < "$PTAU_FILE")" -lt 1000000 ]; then
@@ -60,7 +60,7 @@ if [ ! -f "$PTAU_FILE" ]; then
     rm -f "$PTAU_FILE"
     echo ""
     echo "Pobieranie nie powiodlo sie — generuje lokalny ptau 2^14 (TYLKO DO TESTOW)."
-    echo "Obwod ma ~11830 ograniczen < 16384 = 2^14, wiec ten rozmiar wystarczy."
+    echo "Obwod ma 4570 ograniczen < 16384 = 2^14, wiec ten rozmiar wystarczy."
     PTAU_FILE="$BUILD_DIR/pot14_local.ptau"
     if [ ! -f "$PTAU_FILE" ]; then
       snarkjs powersoftau new bn128 14 "$BUILD_DIR/pot14_0000.ptau" -v

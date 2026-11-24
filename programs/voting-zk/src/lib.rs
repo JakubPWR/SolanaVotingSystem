@@ -8,7 +8,7 @@ pub mod vk_constants;
 use state::*;
 use errors::VotingError;
 
-declare_id!("VoT1ngXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX");
+declare_id!("77a9TuzmmD3LcGZejz6YZ2N3SEskn7z97dHUcWvZjhk6");
 
 #[program]
 pub mod voting_zk {

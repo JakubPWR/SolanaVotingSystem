@@ -19,7 +19,8 @@ pub struct Poll {
 }
 
 impl Poll {
-    pub const MAX_VOTES: usize = 10_000;
+    /// = 2^6 lisci drzewa Merkle (AnonVote(6) w circuits/vote.circom)
+    pub const MAX_VOTES: usize = 64;
 
     pub const LEN: usize =
         8                              // discriminator Anchor
@@ -29,7 +30,12 @@ impl Poll {
         + 8                            // total_votes: u64
         + 1                            // is_open: bool
         + 1;                           // bump: u8
+        // Przy MAX_VOTES = 64: 8 + 32 + 32 + 4 + 2048 + 8 + 1 + 1 = 2134 B
 }
+
+// Konto tworzone przez `init` (CPI do System Program) moze miec max 10 KiB.
+// Kompilacja sie wywali, jesli MAX_VOTES urosnie ponad limit.
+const _: () = assert!(Poll::LEN <= 10_240, "Poll::LEN przekracza limit 10 KiB dla init");
 
 /// Account rejestrujacy uzycie nullifiera.
 /// Samo istnienie tego accountu = dowod ze wyborca juz glosowal.
