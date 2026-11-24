@@ -8,3 +8,6 @@ circuits/node_modules/
 circuits/build/*.ptau
 circuits/build/*_0000.zkey
 circuits/build/*_0001.zkey
+
+# Reczne glosowanie: klucze prywatne wyborcow i organizatora
+manual/
