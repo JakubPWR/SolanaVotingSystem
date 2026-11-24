@@ -2,13 +2,20 @@
  * app/src/index.ts
  * Glowny punkt wejscia aplikacji klienckiej (CLI/Node demo).
  *
- * Demonstracja pelnego przeplywu:
- *   1. Lacz sie z Solana (localnet / devnet)
- *   2. Inicjalizuj glosowanie
- *   3. Zarejestruj wyborce w Merkle tree
- *   4. Generuj ZK proof (wymaga skompilowanego circuit)
- *   5. Wyslij transakcje cast_vote
- *   6. Zamknij glosowanie i odczytaj wyniki
+ * Demo symuluje DWIE role, ktore w prawdziwym systemie dzialaja na roznych maszynach:
+ *
+ *   WYBORCA (jego urzadzenie)            ORGANIZATOR
+ *   ─────────────────────────            ───────────
+ *   1. losuje priv_key (zostaje u niego)
+ *   2. leaf = Poseidon(priv_key)  ──────▶ 3. zbiera TYLKO liscie
+ *                                        4. buduje drzewo, initialize_poll(root)
+ *   5. pobiera publiczna liste lisci ◀──
+ *      i sam liczy swoja sciezke
+ *   6. generuje ZK proof, cast_vote
+ *                                        7. close_poll
+ *
+ * Organizator nigdy nie widzi priv_key, wiec nie policzy nullifierow
+ * i nie powiaze glosow z osobami.
  *
  * Uruchomienie:
  *   npx ts-node app/src/index.ts
@@ -18,8 +25,9 @@ import * as anchor from "@coral-xyz/anchor";
 import { Connection, Keypair, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
 import * as fs from "fs";
 import * as path from "path";
-import * as crypto from "crypto";
-import { SimpleMerkleTree, generateVoteProof } from "../../scripts/generate-proof";
+import { MerkleTree, generateVoteProof, TREE_LEVELS } from "../../scripts/generate-proof";
+import { getPoseidonHasher } from "../../scripts/poseidon";
+import { createVoterIdentity, generatePrivKey, buildPathLocally } from "../../scripts/voter";
 
 // ============================================================
 // Konfiguracja
@@ -53,8 +61,8 @@ async function airdropIfNeeded(
   }
 }
 
-function sleep(ms: number) {
-  return new Promise(resolve => setTimeout(resolve, ms));
+function bytesToBigInt(bytes: number[]): bigint {
+  return BigInt("0x" + Buffer.from(bytes).toString("hex"));
 }
 
 // ============================================================
@@ -82,33 +90,39 @@ async function main() {
   );
   anchor.setProvider(provider);
 
-  // Ladowanie IDL
   const idlPath = path.join(__dirname, "../../target/idl/voting_zk.json");
   if (!fs.existsSync(idlPath)) {
-    throw new Error(
-      "Brak IDL. Uruchom najpierw: anchor build"
-    );
+    throw new Error("Brak IDL. Uruchom najpierw: anchor build");
   }
   const idl = JSON.parse(fs.readFileSync(idlPath, "utf8"));
   const program = new anchor.Program(idl, PROGRAM_ID, provider);
 
-  // 3. Budowanie Merkle tree z lista wyborcow
-  console.log("--- Krok 1: Rejestracja wyborcow ---");
-  const tree         = new SimpleMerkleTree(20);
-  const voterPrivKey = BigInt("0x" + crypto.randomBytes(31).toString("hex"));
-  const voterIndex   = tree.addLeaf(voterPrivKey);
-  console.log(`Wyborca zarejestrowany (index ${voterIndex})`);
+  // Poseidon — ta sama funkcja co w obwodzie, wspolna dla obu rol
+  const hash = await getPoseidonHasher();
 
-  // Dodaj 9 dodatkowych wyborcow (symulacja)
-  for (let i = 0; i < 9; i++) {
-    tree.addLeaf(BigInt("0x" + crypto.randomBytes(31).toString("hex")));
-  }
+  // ==========================================================
+  // ROLA: WYBORCA — rejestracja (na urzadzeniu wyborcy)
+  // ==========================================================
+  console.log("--- Krok 1: Wyborca tworzy tozsamosc lokalnie ---");
+  const me = createVoterIdentity(hash);
+  // me.privKey zostaje TUTAJ. Do organizatora idzie wylacznie me.leaf.
+  console.log(`Lisc wyslany do organizatora: 0x${me.leaf.toString(16).slice(0, 16)}...`);
 
-  const root = tree.getRoot();
+  // Pozostali wyborcy robia to samo u siebie. Symulacja: bierzemy tylko ich liscie,
+  // ich klucze prywatne nie sa nigdzie zapisywane.
+  const otherLeaves = Array.from({ length: 9 }, () => createVoterIdentity(hash).leaf);
+
+  // ==========================================================
+  // ROLA: ORGANIZATOR — zbiera liscie, buduje drzewo, otwiera glosowanie
+  // ==========================================================
+  console.log("\n--- Krok 2: Organizator buduje drzewo z samych lisci ---");
+  const registeredLeaves: bigint[] = [me.leaf, ...otherLeaves]; // jedyne dane organizatora
+  const organizerTree = MerkleTree.fromLeaves(TREE_LEVELS, hash, registeredLeaves);
+  const root = organizerTree.getRoot();
+  console.log(`Zarejestrowanych lisci: ${registeredLeaves.length}`);
   console.log(`Merkle root: 0x${root.toString(16).slice(0, 16)}...\n`);
 
-  // 4. Inicjalizacja Poll
-  console.log("--- Krok 2: Inicjalizacja glosowania ---");
+  console.log("--- Krok 3: Inicjalizacja glosowania ---");
   const [pollPda] = PublicKey.findProgramAddressSync(
     [Buffer.from("poll"), wallet.publicKey.toBuffer()],
     PROGRAM_ID
@@ -137,24 +151,35 @@ async function main() {
     }
   }
 
-  // 5. Generowanie ZK proof i glosowanie
-  console.log("--- Krok 3: Generowanie ZK proof ---");
+  // Organizator publikuje liste lisci (sa jawne — to hashe, nie klucze).
+  // W demo przekazujemy ja w pamieci; w produkcji: plik/IPFS/event on-chain.
+  const publishedLeaves = [...registeredLeaves];
+
+  // ==========================================================
+  // ROLA: WYBORCA — glosowanie
+  // ==========================================================
+  console.log("--- Krok 4: Wyborca odbudowuje drzewo i generuje ZK proof ---");
+
+  // Root bierzemy z lancucha, nie od organizatora — to on jest zrodlem prawdy
+  const pollOnChain = await program.account.poll.fetch(pollPda);
+  const onChainRoot = bytesToBigInt(pollOnChain.merkleRoot as number[]);
 
   const { path: merklePath, indices: merkleIndices } =
-    tree.getMerklePath(voterIndex);
-  const salt   = BigInt("0x" + crypto.randomBytes(31).toString("hex"));
+    buildPathLocally(me, publishedLeaves, TREE_LEVELS, hash, onChainRoot);
+
+  const salt   = generatePrivKey();
   const voteId = BigInt("0x" + pollPda.toBuffer().toString("hex").slice(0, 14));
 
-  let proofData: { proofBytes: Uint8Array; nullifier: Uint8Array; merkleRoot: Uint8Array; voteCommitment: Uint8Array } | null = null;
+  let proofData: Awaited<ReturnType<typeof generateVoteProof>> | null = null;
 
   try {
     proofData = await generateVoteProof({
-      priv_key:       voterPrivKey.toString(),
+      priv_key:       me.privKey.toString(),
       vote:           "1",
       salt:           salt.toString(),
       merkle_path:    merklePath.map(p => p.toString()),
       merkle_indices: merkleIndices.map(i => i.toString()),
-      merkle_root:    root.toString(),
+      merkle_root:    onChainRoot.toString(),
       vote_id:        voteId.toString(),
     });
     console.log("ZK proof wygenerowany pomyslnie.");
@@ -164,12 +189,15 @@ async function main() {
   }
 
   if (proofData) {
-    console.log("\n--- Krok 4: Wysylanie transakcji cast_vote ---");
+    console.log("\n--- Krok 5: Wysylanie transakcji cast_vote ---");
     const [nullifierPda] = PublicKey.findProgramAddressSync(
       [Buffer.from("nullifier"), pollPda.toBuffer(), proofData.nullifier],
       PROGRAM_ID
     );
 
+    // UWAGA: w demo glos podpisuje ten sam portfel co organizator.
+    // W produkcji wyborca uzywa swiezego portfela albo relayera,
+    // inaczej adres podpisujacego zdradza tozsamosc mimo ZK.
     const voteSig = await program.methods
       .castVote(
         Array.from(proofData.proofBytes),
@@ -191,14 +219,14 @@ async function main() {
   }
 
   // 6. Odczyt stanu
-  console.log("\n--- Krok 5: Stan glosowania ---");
+  console.log("\n--- Krok 6: Stan glosowania ---");
   const pollData = await program.account.poll.fetch(pollPda);
   console.log(`  is_open:     ${pollData.isOpen}`);
   console.log(`  total_votes: ${pollData.totalVotes.toString()}`);
   console.log(`  merkle_root: 0x${Buffer.from(pollData.merkleRoot as number[]).toString("hex").slice(0, 16)}...`);
 
-  // 7. Zamkniecie
-  console.log("\n--- Krok 6: Zamkniecie glosowania ---");
+  // 7. Zamkniecie (organizator)
+  console.log("\n--- Krok 7: Zamkniecie glosowania ---");
   const closeSig = await program.methods
     .closePoll()
     .accounts({
