@@ -8,7 +8,7 @@ import { Program } from "@coral-xyz/anchor";
 import { VotingZk } from "../../target/types/voting_zk";
 import { MerkleTree, generateVoteProof, hexToBytes32, TREE_LEVELS, VoteProof } from "../../scripts/generate-proof";
 import { getPoseidonHasher } from "../../scripts/poseidon";
-import { createVoterIdentity, generatePrivKey, buildPathLocally } from "../../scripts/voter";
+import { createVoterIdentity, generatePrivKey, buildPathLocally, VoterIdentity } from "../../scripts/voter";
 
 export const NULLIFIER_ACCOUNT_LEN = 8 + 32 + 1; // = NullifierAccount::LEN
 export const TX_FEE = 5_000;                     // = TX_FEE_REFUND w programie (zwrot za 1 podpis)
@@ -38,31 +38,45 @@ export async function refundPerVote(connection: anchor.web3.Connection): Promise
   return (await connection.getMinimumBalanceForRentExemption(NULLIFIER_ACCOUNT_LEN)) + TX_FEE;
 }
 
+/** Pelny depozyt: kazdy wyborca = cast_vote (rent nullifiera + oplata) + reveal_vote (oplata). */
+export async function fullDeposit(connection: anchor.web3.Connection, voters = 64): Promise<number> {
+  return voters * ((await refundPerVote(connection)) + TX_FEE);
+}
+
+export interface OpenPoll {
+  program: Program<VotingZk>;
+  organizer: anchor.web3.Keypair;
+  pollPda: anchor.web3.PublicKey;
+  voters: VoterIdentity[];
+  leaves: bigint[];
+  root: bigint;
+  rootBytes: number[];
+}
+
 export interface PollWithVote {
+  organizer: anchor.web3.Keypair;
   pollPda: anchor.web3.PublicKey;
   rootBytes: number[];
   proof: VoteProof;
   nullifierPda: anchor.web3.PublicKey;
+  vote: 0 | 1;
+  salt: bigint;
 }
 
 /**
- * Organizator (nowy portfel — Poll PDA = [poll, authority]) otwiera glosowanie
- * z depozytem `depositLamports`, a wyborca spoza jakichkolwiek portfeli generuje dowod.
+ * Organizator (nowy portfel — Poll PDA = [poll, authority]) rejestruje `nVoters`
+ * wyborcow (tylko ich liscie) i otwiera glosowanie z depozytem `depositLamports`.
  */
-export async function openPollAndProve(
+export async function openPoll(
   program: Program<VotingZk>,
-  depositLamports: number
-): Promise<PollWithVote> {
-  const connection = program.provider.connection;
-  const organizer = await fundedKeypair(connection);
+  depositLamports: number,
+  nVoters = 8
+): Promise<OpenPoll> {
+  const organizer = await fundedKeypair(program.provider.connection);
   const hash = await getPoseidonHasher();
 
-  const me = createVoterIdentity(hash);
-  const leaves = [
-    ...Array.from({ length: 3 }, () => createVoterIdentity(hash).leaf),
-    me.leaf, // nie na indeksie 0 — sciezka ma mieszane bity kierunku
-    ...Array.from({ length: 4 }, () => createVoterIdentity(hash).leaf),
-  ];
+  const voters = Array.from({ length: nVoters }, () => createVoterIdentity(hash));
+  const leaves = voters.map((v) => v.leaf);
   const root = MerkleTree.fromLeaves(TREE_LEVELS, hash, leaves).getRoot();
   const rootBytes = Array.from(hexToBytes32(root));
 
@@ -81,25 +95,62 @@ export async function openPollAndProve(
     .signers([organizer])
     .rpc();
 
-  const { path: merklePath, indices } = buildPathLocally(me, leaves, TREE_LEVELS, hash, root);
-  const voteId = BigInt("0x" + pollPda.toBuffer().toString("hex").slice(0, 14));
+  return { program, organizer, pollPda, voters, leaves, root, rootBytes };
+}
+
+/** Wyborca nr `voterIndex` liczy sciezke z publicznej listy lisci i generuje dowod. */
+export async function proveVote(
+  poll: OpenPoll,
+  voterIndex: number,
+  vote: 0 | 1
+): Promise<PollWithVote> {
+  const hash = await getPoseidonHasher();
+  const me = poll.voters[voterIndex];
+  const { path: merklePath, indices } =
+    buildPathLocally(me, poll.leaves, TREE_LEVELS, hash, poll.root);
+  const voteId = BigInt("0x" + poll.pollPda.toBuffer().toString("hex").slice(0, 14));
+  const salt = generatePrivKey();
 
   const proof = await generateVoteProof({
     priv_key:       me.privKey.toString(),
-    vote:           "1",
-    salt:           generatePrivKey().toString(),
+    vote:           vote === 1 ? "1" : "0",
+    salt:           salt.toString(),
     merkle_path:    merklePath.map((p) => p.toString()),
     merkle_indices: indices.map((i) => i.toString()),
-    merkle_root:    root.toString(),
+    merkle_root:    poll.root.toString(),
     vote_id:        voteId.toString(),
   });
 
   const [nullifierPda] = anchor.web3.PublicKey.findProgramAddressSync(
-    [Buffer.from("nullifier"), pollPda.toBuffer(), Buffer.from(proof.nullifier)],
-    program.programId
+    [Buffer.from("nullifier"), poll.pollPda.toBuffer(), Buffer.from(proof.nullifier)],
+    poll.program.programId
   );
 
-  return { pollPda, rootBytes, proof, nullifierPda };
+  return {
+    organizer: poll.organizer,
+    pollPda:   poll.pollPda,
+    rootBytes: poll.rootBytes,
+    proof,
+    nullifierPda,
+    vote,
+    salt,
+  };
+}
+
+/** Skrot: glosowanie z 8 wyborcami, dowod glosu "za" wyborcy nr 3 (mieszane bity sciezki). */
+export async function openPollAndProve(
+  program: Program<VotingZk>,
+  depositLamports: number
+): Promise<PollWithVote> {
+  return proveVote(await openPoll(program, depositLamports), 3, 1);
+}
+
+export async function closePoll(program: Program<VotingZk>, f: { organizer: anchor.web3.Keypair; pollPda: anchor.web3.PublicKey }) {
+  await program.methods
+    .closePoll()
+    .accounts({ authority: f.organizer.publicKey, poll: f.pollPda } as any)
+    .signers([f.organizer])
+    .rpc();
 }
 
 /** snarkjs trzyma workery krzywej BN128 — bez tego mocha nie konczy procesu. */

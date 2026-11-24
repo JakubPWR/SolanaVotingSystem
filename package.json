@@ -11,7 +11,8 @@
     "build:circuit": "cd circuits && npm run build",
     "setup:ceremony": "cd circuits && npm run setup",
     "generate:proof": "npx ts-node scripts/generate-proof.ts",
-    "relayer": "ts-node -P ./tsconfig.json relayer/server.ts",
+    "relayer": "ts-node --files -P ./tsconfig.json relayer/server.ts",
+    "demo": "ts-node --files -P ./tsconfig.json app/src/index.ts",
     "app:dev": "cd app && npm run dev",
     "app:build": "cd app && npm run build"
   },

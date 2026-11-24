@@ -12,6 +12,14 @@ pub struct Poll {
     pub vote_commitments: Vec<[u8; 32]>,
     /// Licznik oddanych glosow
     pub total_votes: u64,
+    /// Wynik: ujawnione glosy "za" (vote = 1)
+    pub votes_yes: u64,
+    /// Wynik: ujawnione glosy "przeciw" (vote = 0)
+    pub votes_no: u64,
+    /// Maska ujawnien: bit i = vote_commitments[i] zostal juz ujawniony.
+    /// MAX_VOTES <= 64, wiec cala mapa miesci sie w jednym u64 — bez osobnego
+    /// konta (i rentu) na kazde ujawnienie.
+    pub revealed: u64,
     /// Czy glosowanie jest otwarte
     pub is_open: bool,
     /// Bump seed PDA
@@ -28,10 +36,16 @@ impl Poll {
         + 32                           // merkle_root: [u8; 32]
         + 4 + (32 * Self::MAX_VOTES)   // vote_commitments: Vec (4B prefix + dane)
         + 8                            // total_votes: u64
+        + 8                            // votes_yes: u64
+        + 8                            // votes_no: u64
+        + 8                            // revealed: u64 (maska bitowa)
         + 1                            // is_open: bool
         + 1;                           // bump: u8
-        // Przy MAX_VOTES = 64: 8 + 32 + 32 + 4 + 2048 + 8 + 1 + 1 = 2134 B
+        // Przy MAX_VOTES = 64: 8 + 32 + 32 + 4 + 2048 + 8 + 8 + 8 + 8 + 1 + 1 = 2158 B
 }
+
+// Maska `revealed` ma 64 bity — wiecej glosow wymagaloby mapy bitow w Vec<u8>.
+const _: () = assert!(Poll::MAX_VOTES <= 64, "Poll::revealed (u64) obsluguje max 64 glosy");
 
 // Konto tworzone przez `init` (CPI do System Program) moze miec max 10 KiB.
 // Kompilacja sie wywali, jesli MAX_VOTES urosnie ponad limit.
@@ -52,28 +66,5 @@ impl NullifierAccount {
     pub const LEN: usize =
         8    // discriminator
         + 32 // nullifier
-        + 1; // bump
-}
-
-/// Account dla fazy ujawnienia glosu.
-/// PDA: seeds = [b"reveal", poll.pubkey, voter.pubkey]
-#[account]
-pub struct VoteReveal {
-    /// Commitment do ktorego sie ujawniamy
-    pub commitment: [u8; 32],
-    /// Ujawniony glos (0 lub 1)
-    pub vote: u8,
-    /// Czy zostal juz ujawniony
-    pub revealed: bool,
-    /// Bump seed PDA
-    pub bump: u8,
-}
-
-impl VoteReveal {
-    pub const LEN: usize =
-        8    // discriminator
-        + 32 // commitment
-        + 1  // vote
-        + 1  // revealed
         + 1; // bump
 }

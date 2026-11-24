@@ -19,6 +19,10 @@
  *   POST /relay  <- { poll, proofBytes, nullifier, merkleRoot, voteCommitment }
  *                   (poll: base58; reszta: hex, proofBytes 256 B, pozostale 32 B)
  *                -> 200 { signature } | 400/500 { error }
+ *   POST /reveal <- { poll, vote, salt }   (po zamknieciu; vote: 0|1, salt: hex 32 B)
+ *                -> 200 { signature } | 400/500 { error }
+ *                Ujawnienie tez idzie przez relayera: gdyby wyborca ujawnil glos
+ *                swoim portfelem, powiazalby siebie z trescia glosu.
  *
  * Uruchomienie (po `anchor build`):
  *   RPC_URL=http://127.0.0.1:8899 RELAYER_KEYPAIR=~/.config/solana/id.json \
@@ -169,12 +173,37 @@ export async function startRelayer(opts: RelayerOptions): Promise<RunningRelayer
       ])
       .transaction();
 
+    return submit(tx);
+  }
+
+  async function reveal(body: any): Promise<string> {
+    const poll = parsePubkey(body?.poll, "poll");
+    const vote = body?.vote;
+    if (vote !== 0 && vote !== 1) throw new RelayError("vote: oczekiwano 0 albo 1");
+    const salt = hexToBytes(body?.salt, 32, "salt");
+
+    const pollAcc = await program.account.poll.fetchNullable(poll);
+    if (!pollAcc) throw new RelayError("Nie ma takiego glosowania (Poll)");
+    if (pollAcc.isOpen) throw new RelayError("Glosowanie jest jeszcze otwarte — ujawnianie po zamknieciu");
+
+    const tx = await program.methods
+      .revealVote(vote, salt)
+      .accounts({ payer: keypair.publicKey, poll } as any)
+      .transaction();
+
+    return submit(tx);
+  }
+
+  /**
+   * Wspolna sciezka: podpis -> symulacja -> (opoznienie) -> wyslanie.
+   * Symulacja przed wyslaniem: odrzucona transakcja nie kosztuje relayera nic.
+   */
+  async function submit(tx: anchor.web3.Transaction): Promise<string> {
     const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
     tx.feePayer = keypair.publicKey;
     tx.recentBlockhash = blockhash;
     tx.sign(keypair);
 
-    // Symulacja: odrzucony dowod / uzyty nullifier nie kosztuje relayera nic
     const sim = await connection.simulateTransaction(tx);
     if (sim.value.err) {
       throw new RelayError(failureReason(sim.value.logs, sim.value.err));
@@ -202,6 +231,10 @@ export async function startRelayer(opts: RelayerOptions): Promise<RunningRelayer
       }
       if (req.method === "POST" && req.url === "/relay") {
         const signature = await relay(await readJson(req));
+        return send(res, 200, { signature });
+      }
+      if (req.method === "POST" && req.url === "/reveal") {
+        const signature = await reveal(await readJson(req));
         return send(res, 200, { signature });
       }
       send(res, 404, { error: "Nieznany endpoint" });
