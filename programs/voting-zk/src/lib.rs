@@ -28,8 +28,14 @@ pub mod voting_zk {
     /// depozytu `cast_vote` zwraca koszty temu, kto wyslal transakcje (np. relayer),
     /// dzieki czemu wyborca nie musi podpisywac glosu wlasnym portfelem.
     /// Pelne pokrycie wszystkich glosow: Poll::MAX_VOTES * (rent nullifiera + TX_FEE_REFUND).
+    ///
+    /// `poll_id` — numer glosowania wybierany przez organizatora. Adres Poll to
+    /// PDA [b"poll", authority, poll_id (u64 LE)], wiec jeden organizator moze miec
+    /// dowolnie wiele glosowan (takze rownolegle) pod stalym, znanym portfelem.
+    /// Ten sam poll_id drugi raz => `already in use`.
     pub fn initialize_poll(
         ctx: Context<InitializePoll>,
+        poll_id: u64,
         merkle_root: [u8; 32],
         deposit: u64,
     ) -> Result<()> {
@@ -48,6 +54,7 @@ pub mod voting_zk {
 
         let poll = &mut ctx.accounts.poll;
         poll.authority        = ctx.accounts.authority.key();
+        poll.poll_id          = poll_id;
         poll.merkle_root      = merkle_root;
         poll.vote_commitments = Vec::new();
         poll.total_votes      = 0;
@@ -60,6 +67,7 @@ pub mod voting_zk {
         emit!(PollInitialized {
             poll:        poll.key(),
             authority:   poll.authority,
+            poll_id,
             merkle_root,
             deposit,
         });
@@ -246,6 +254,7 @@ fn refund_payer<'info>(
 // ============================================================
 
 #[derive(Accounts)]
+#[instruction(poll_id: u64)]
 pub struct InitializePoll<'info> {
     #[account(mut)]
     pub authority: Signer<'info>,
@@ -254,7 +263,7 @@ pub struct InitializePoll<'info> {
         init,
         payer  = authority,
         space  = Poll::LEN,
-        seeds  = [b"poll", authority.key().as_ref()],
+        seeds  = [b"poll", authority.key().as_ref(), &poll_id.to_le_bytes()],
         bump
     )]
     pub poll: Account<'info, Poll>,
@@ -272,7 +281,7 @@ pub struct CastVote<'info> {
 
     #[account(
         mut,
-        seeds = [b"poll", poll.authority.as_ref()],
+        seeds = [b"poll", poll.authority.as_ref(), &poll.poll_id.to_le_bytes()],
         bump  = poll.bump
     )]
     pub poll: Account<'info, Poll>,
@@ -299,7 +308,7 @@ pub struct RevealVote<'info> {
 
     #[account(
         mut,
-        seeds = [b"poll", poll.authority.as_ref()],
+        seeds = [b"poll", poll.authority.as_ref(), &poll.poll_id.to_le_bytes()],
         bump  = poll.bump
     )]
     pub poll: Account<'info, Poll>,
@@ -311,7 +320,7 @@ pub struct ClosePoll<'info> {
 
     #[account(
         mut,
-        seeds = [b"poll", authority.key().as_ref()],
+        seeds = [b"poll", authority.key().as_ref(), &poll.poll_id.to_le_bytes()],
         bump  = poll.bump
     )]
     pub poll: Account<'info, Poll>,
@@ -325,6 +334,7 @@ pub struct ClosePoll<'info> {
 pub struct PollInitialized {
     pub poll:        Pubkey,
     pub authority:   Pubkey,
+    pub poll_id:     u64,
     pub merkle_root: [u8; 32],
     pub deposit:     u64,
 }
