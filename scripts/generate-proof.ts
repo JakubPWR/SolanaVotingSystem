@@ -18,7 +18,7 @@ import { createVoterIdentity, generatePrivKey, buildPathLocally } from "./voter"
 
 export { MerkleTree } from "./merkle-tree";
 
-export const TREE_LEVELS = 20;
+export const TREE_LEVELS = 6; // 2^6 = 64 liscie (musi sie zgadzac z AnonVote(6) w vote.circom)
 
 // ============================================================
 // Typy
@@ -28,8 +28,8 @@ export interface VoteInput {
   priv_key: string;         // klucz prywatny wyborcy (liczba dziesietna)
   vote: "0" | "1";         // glos
   salt: string;             // losowy salt
-  merkle_path: string[];   // hasze siostrzane (20 elementow)
-  merkle_indices: string[];// 0/1 na kazdym poziomie (20 elementow)
+  merkle_path: string[];   // hasze siostrzane (TREE_LEVELS = 6 elementow)
+  merkle_indices: string[];// 0/1 na kazdym poziomie (TREE_LEVELS = 6 elementow)
   merkle_root: string;     // publiczny root on-chain
   vote_id: string;         // adres Poll PDA jako liczba
 }

@@ -34,7 +34,7 @@ import { createVoterIdentity, generatePrivKey, buildPathLocally } from "../../sc
 // ============================================================
 
 const CLUSTER      = process.env.CLUSTER || "http://127.0.0.1:8899";
-const PROGRAM_ID   = new PublicKey("VoT1ngXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX");
+const PROGRAM_ID   = new PublicKey("77a9TuzmmD3LcGZejz6YZ2N3SEskn7z97dHUcWvZjhk6"); // = declare_id! (anchor keys sync)
 const WALLET_PATH  = process.env.WALLET || path.join(
   process.env.HOME!, ".config", "solana", "id.json"
 );

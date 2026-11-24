@@ -16,7 +16,7 @@ import { MerkleTree, HashFn } from "../scripts/merkle-tree";
 import { getPoseidonHasher, FIELD_R } from "../scripts/poseidon";
 import { createVoterIdentity, generatePrivKey } from "../scripts/voter";
 
-const LEVELS = 20;
+const LEVELS = 6; // = AnonVote(6) w circuits/vote.circom
 const WASM = path.join(__dirname, "..", "circuits", "build", "vote.wasm");
 
 const mod = (a: bigint) => ((a % FIELD_R) + FIELD_R) % FIELD_R;
@@ -96,7 +96,7 @@ describe("circuit: vote.circom", function () {
     const path: bigint[] = [];
     const indices: bigint[] = [];
 
-    // Poziomy 0..18: idzie w gore z byle jakimi sasiadami (s = 0)
+    // Poziomy 0..LEVELS-2: idzie w gore z byle jakimi sasiadami (s = 0)
     let computed = hash([attackerKey]);
     for (let i = 0; i < LEVELS - 1; i++) {
       path.push(BigInt(0));
