@@ -5,8 +5,14 @@ pub mod errors;
 pub mod vk;
 pub mod vk_constants;
 
+use anchor_lang::system_program;
+
 use state::*;
 use errors::VotingError;
+
+/// Oplata za jeden podpis transakcji (lamporty). Program nie zna rzeczywistej
+/// oplaty transakcji, wiec zwraca stala kwote; priority fee nie jest zwracane.
+pub const TX_FEE_REFUND: u64 = 5_000;
 
 declare_id!("77a9TuzmmD3LcGZejz6YZ2N3SEskn7z97dHUcWvZjhk6");
 
@@ -16,10 +22,29 @@ pub mod voting_zk {
 
     /// Inicjalizacja nowego glosowania.
     /// Wywolywana przez authority (organizatora) przed startem.
+    ///
+    /// `deposit` — lamporty wplacane na konto Poll ponad jego rent. Z tego
+    /// depozytu `cast_vote` zwraca koszty temu, kto wyslal transakcje (np. relayer),
+    /// dzieki czemu wyborca nie musi podpisywac glosu wlasnym portfelem.
+    /// Pelne pokrycie wszystkich glosow: Poll::MAX_VOTES * (rent nullifiera + TX_FEE_REFUND).
     pub fn initialize_poll(
         ctx: Context<InitializePoll>,
         merkle_root: [u8; 32],
+        deposit: u64,
     ) -> Result<()> {
+        if deposit > 0 {
+            system_program::transfer(
+                CpiContext::new(
+                    ctx.accounts.system_program.to_account_info(),
+                    system_program::Transfer {
+                        from: ctx.accounts.authority.to_account_info(),
+                        to:   ctx.accounts.poll.to_account_info(),
+                    },
+                ),
+                deposit,
+            )?;
+        }
+
         let poll = &mut ctx.accounts.poll;
         poll.authority        = ctx.accounts.authority.key();
         poll.merkle_root      = merkle_root;
@@ -32,6 +57,7 @@ pub mod voting_zk {
             poll:        poll.key(),
             authority:   poll.authority,
             merkle_root,
+            deposit,
         });
 
         Ok(())
@@ -86,10 +112,28 @@ pub mod voting_zk {
         poll.vote_commitments.push(vote_commitment);
         poll.total_votes += 1;
 
+        // --- Zwrot kosztow dla platnika z depozytu Poll ---
+        // Platnik (wyborca albo relayer) zaplacil oplate za podpis i rent konta
+        // nullifiera. Oddajemy mu to z depozytu, ale nigdy ponizej rentu Poll.
+        // Brak depozytu NIE blokuje glosu — zwrot jest wtedy mniejszy albo zerowy.
+        let rent       = Rent::get()?;
+        let poll_info  = poll.to_account_info();
+        let reserve    = rent.minimum_balance(poll_info.data_len());
+        let available  = poll_info.lamports().saturating_sub(reserve);
+        let owed       = rent.minimum_balance(NullifierAccount::LEN) + TX_FEE_REFUND;
+        let refund     = owed.min(available);
+        if refund > 0 {
+            // Poll nalezy do programu, wiec program moze bezposrednio zmniejszyc
+            // jego saldo; zwiekszyc saldo mozna dowolnemu kontu.
+            **poll_info.try_borrow_mut_lamports()? -= refund;
+            **ctx.accounts.payer.to_account_info().try_borrow_mut_lamports()? += refund;
+        }
+
         emit!(VoteCast {
             poll:            poll.key(),
             nullifier,
             vote_commitment,
+            refund,
             slot:            Clock::get()?.slot,
         });
 
@@ -170,8 +214,10 @@ pub struct InitializePoll<'info> {
 #[derive(Accounts)]
 #[instruction(proof_bytes: [u8; 256], nullifier: [u8; 32])]
 pub struct CastVote<'info> {
+    /// Tylko platnik oplat i rentu (wyborca, jednorazowy portfel albo relayer).
+    /// Nie ma znaczenia dla logiki — uprawnieniem do glosu jest dowod ZK.
     #[account(mut)]
-    pub voter: Signer<'info>,
+    pub payer: Signer<'info>,
 
     #[account(
         mut,
@@ -184,7 +230,7 @@ pub struct CastVote<'info> {
     /// => atomowa ochrona przed podwojnym glosowaniem bez dodatkowych checkow
     #[account(
         init,
-        payer = voter,
+        payer = payer,
         space = NullifierAccount::LEN,
         seeds = [b"nullifier", poll.key().as_ref(), &nullifier],
         bump
@@ -196,16 +242,18 @@ pub struct CastVote<'info> {
 
 #[derive(Accounts)]
 pub struct RevealVote<'info> {
+    /// Tylko platnik oplat i rentu — uprawnieniem do ujawnienia jest znajomosc salt.
     #[account(mut)]
-    pub voter: Signer<'info>,
+    pub payer: Signer<'info>,
 
     pub poll: Account<'info, Poll>,
 
     #[account(
         init,
-        payer = voter,
+        payer = payer,
         space = VoteReveal::LEN,
-        seeds = [b"reveal", poll.key().as_ref(), voter.key().as_ref()],
+        // TODO(reveal_vote): seedy powinny byc po commitmencie, nie po platniku
+        seeds = [b"reveal", poll.key().as_ref(), payer.key().as_ref()],
         bump
     )]
     pub vote_reveal: Account<'info, VoteReveal>,
@@ -234,6 +282,7 @@ pub struct PollInitialized {
     pub poll:        Pubkey,
     pub authority:   Pubkey,
     pub merkle_root: [u8; 32],
+    pub deposit:     u64,
 }
 
 #[event]
@@ -241,6 +290,8 @@ pub struct VoteCast {
     pub poll:            Pubkey,
     pub nullifier:       [u8; 32],
     pub vote_commitment: [u8; 32],
+    /// Lamporty zwrocone platnikowi z depozytu Poll
+    pub refund:          u64,
     pub slot:            u64,
 }
 

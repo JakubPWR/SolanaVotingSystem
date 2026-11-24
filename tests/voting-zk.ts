@@ -13,9 +13,10 @@ import { Program, AnchorError } from "@coral-xyz/anchor";
 import { VotingZk } from "../target/types/voting_zk";
 import { assert } from "chai";
 import * as crypto from "crypto";
-import { MerkleTree, generateVoteProof, hexToBytes32, TREE_LEVELS } from "../scripts/generate-proof";
-import { getPoseidonHasher } from "../scripts/poseidon";
-import { createVoterIdentity, generatePrivKey, buildPathLocally } from "../scripts/voter";
+import {
+  NULLIFIER_ACCOUNT_LEN, PollWithVote, TX_FEE, fundedKeypair, openPollAndProve,
+  refundPerVote, terminateSnarkjs, txFee,
+} from "./helpers/vote-fixture";
 
 describe("voting-zk", () => {
   const provider = anchor.AnchorProvider.env();
@@ -43,7 +44,7 @@ describe("voting-zk", () => {
   describe("initialize_poll", () => {
     it("tworzy Poll account z poprawnymi wartosciami", async () => {
       await program.methods
-        .initializePoll(merkleRoot)
+        .initializePoll(merkleRoot, new anchor.BN(0))
         .accounts({
           authority:     authority.publicKey,
           poll:          pollPda,
@@ -65,7 +66,7 @@ describe("voting-zk", () => {
     it("nie mozna inicjalizowac dwa razy (PDA juz istnieje)", async () => {
       try {
         await program.methods
-          .initializePoll(merkleRoot)
+          .initializePoll(merkleRoot, new anchor.BN(0))
           .accounts({
             authority:     authority.publicKey,
             poll:          pollPda,
@@ -97,7 +98,7 @@ describe("voting-zk", () => {
         await program.methods
           .castVote(proofBytes, nullifier, differentRoot, voteCommitment)
           .accounts({
-            voter:            authority.publicKey,
+            payer:            authority.publicKey,
             poll:             pollPda,
             nullifierAccount: nullifierPda,
             systemProgram:    anchor.web3.SystemProgram.programId,
@@ -125,7 +126,7 @@ describe("voting-zk", () => {
         await program.methods
           .castVote(proofBytes, nullifier, merkleRoot, voteCommitment)
           .accounts({
-            voter:            authority.publicKey,
+            payer:            authority.publicKey,
             poll:             pollPda,
             nullifierAccount: nullifierPda,
             systemProgram:    anchor.web3.SystemProgram.programId,
@@ -169,7 +170,7 @@ describe("voting-zk", () => {
         await program.methods
           .castVote(proofBytes, nullifier, merkleRoot, voteCommitment)
           .accounts({
-            voter:            authority.publicKey,
+            payer:            authority.publicKey,
             poll:             pollPda,
             nullifierAccount: nullifierPda,
             systemProgram:    anchor.web3.SystemProgram.programId,
@@ -236,7 +237,7 @@ describe("voting-zk", () => {
       );
 
       await program.methods
-        .initializePoll(merkleRoot)
+        .initializePoll(merkleRoot, new anchor.BN(0))
         .accounts({
           authority:     voter2.publicKey,
           poll:          poll2Pda,
@@ -262,7 +263,7 @@ describe("voting-zk", () => {
         merkleRoot,
         voteCommitment,
         accounts: {
-          voter:            voter2.publicKey,
+          payer:            voter2.publicKey,
           poll:             poll2Pda,
           nullifierAccount: nullifierPda,
           systemProgram:    anchor.web3.SystemProgram.programId,
@@ -307,116 +308,99 @@ describe("voting-zk", () => {
   });
 
   // ----------------------------------------------------------------
-  // Test 5: Szczesliwa sciezka — prawdziwy dowod Groth16
+  // Test 5: Szczesliwa sciezka — prawdziwy dowod Groth16, wyslany z obcego portfela
   // ----------------------------------------------------------------
-  describe("cast_vote: szczesliwa sciezka (prawdziwy ZK proof)", () => {
-    // Poll PDA = [b"poll", authority], wiec kazdy test z nowym glosowaniem
-    // potrzebuje osobnego organizatora
-    const organizer = anchor.web3.Keypair.generate();
-    let poll3Pda: anchor.web3.PublicKey;
+  describe("cast_vote: prawdziwy ZK proof, platnik niezwiazany z wyborca", () => {
+    after(terminateSnarkjs);
 
-    before(async () => {
-      const sig = await provider.connection.requestAirdrop(
-        organizer.publicKey,
-        2 * anchor.web3.LAMPORTS_PER_SOL
-      );
-      await provider.connection.confirmTransaction(sig);
-
-      [poll3Pda] = anchor.web3.PublicKey.findProgramAddressSync(
-        [Buffer.from("poll"), organizer.publicKey.toBuffer()],
-        program.programId
-      );
-    });
-
-    after(async () => {
-      // snarkjs (ffjavascript) trzyma krzywa BN128 z pula workerow w globalThis.curve_bn128.
-      // Bez terminate() workery trzymaja event loop i mocha nigdy sie nie konczy
-      // (anchor test wisi z dzialajacym walidatorem).
-      const curve = (globalThis as any).curve_bn128;
-      if (curve) await curve.terminate();
-    });
-
-    it("poprawny dowod zostaje przyjety: total_votes == 1, nullifier zapisany", async () => {
-      const hash = await getPoseidonHasher();
-
-      // Wyborca: klucz zostaje u niego, organizator dostaje tylko liscie
-      const me = createVoterIdentity(hash);
-      const leaves = [
-        ...Array.from({ length: 3 }, () => createVoterIdentity(hash).leaf),
-        me.leaf, // nie na indeksie 0 — sciezka ma mieszane bity kierunku
-        ...Array.from({ length: 4 }, () => createVoterIdentity(hash).leaf),
-      ];
-
-      // Organizator: drzewo z lisci, root on-chain
-      const root = MerkleTree.fromLeaves(TREE_LEVELS, hash, leaves).getRoot();
-      const rootBytes = Array.from(hexToBytes32(root));
-
-      await program.methods
-        .initializePoll(rootBytes)
-        .accounts({
-          authority:     organizer.publicKey,
-          poll:          poll3Pda,
-          systemProgram: anchor.web3.SystemProgram.programId,
-        })
-        .signers([organizer])
-        .rpc();
-
-      // Wyborca: sciezka liczona lokalnie z publicznej listy lisci
-      const { path: merklePath, indices } =
-        buildPathLocally(me, leaves, TREE_LEVELS, hash, root);
-
-      // vote_id = pierwsze 7 bajtow adresu Poll (jak vk::vote_id_from_poll)
-      const voteId = BigInt("0x" + poll3Pda.toBuffer().toString("hex").slice(0, 14));
-
-      const proof = await generateVoteProof({
-        priv_key:       me.privKey.toString(),
-        vote:           "1",
-        salt:           generatePrivKey().toString(),
-        merkle_path:    merklePath.map((p) => p.toString()),
-        merkle_indices: indices.map((i) => i.toString()),
-        merkle_root:    root.toString(),
-        vote_id:        voteId.toString(),
-      });
-
-      const [nullifierPda] = anchor.web3.PublicKey.findProgramAddressSync(
-        [Buffer.from("nullifier"), poll3Pda.toBuffer(), Buffer.from(proof.nullifier)],
-        program.programId
-      );
-
-      // Weryfikacja Groth16 (pairing alt_bn128) przekracza domyslne 200k CU
-      await program.methods
+    // Platnik jest JEDYNYM podpisujacym i placi oplate transakcji (feePayer).
+    // .rpc() ustawiloby jako feePayer portfel providera — wtedy saldo platnika
+    // nie odzwierciedlaloby rzeczywistego kosztu glosu.
+    async function castFrom(payer: anchor.web3.Keypair, f: PollWithVote) {
+      const tx = await program.methods
         .castVote(
-          Array.from(proof.proofBytes),
-          Array.from(proof.nullifier),
-          rootBytes,
-          Array.from(proof.voteCommitment),
+          Array.from(f.proof.proofBytes),
+          Array.from(f.proof.nullifier),
+          f.rootBytes,
+          Array.from(f.proof.voteCommitment),
         )
         .accounts({
-          voter:            organizer.publicKey,
-          poll:             poll3Pda,
-          nullifierAccount: nullifierPda,
+          payer:            payer.publicKey,
+          poll:             f.pollPda,
+          nullifierAccount: f.nullifierPda,
           systemProgram:    anchor.web3.SystemProgram.programId,
-        })
+        } as any)
+        // Weryfikacja Groth16 (pairing alt_bn128) przekracza domyslne 200k CU
         .preInstructions([
           anchor.web3.ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }),
         ])
-        .signers([organizer])
-        .rpc();
+        .transaction();
+      tx.feePayer = payer.publicKey;
+      return anchor.web3.sendAndConfirmTransaction(provider.connection, tx, [payer], {
+        commitment: "confirmed",
+      });
+    }
 
-      const poll = await program.account.poll.fetch(poll3Pda);
+    it("glos przechodzi, a depozyt Poll w calosci pokrywa koszty platnika", async () => {
+      const conn = provider.connection;
+      const refund = await refundPerVote(conn);
+      const f = await openPollAndProve(program, 64 * refund);
+
+      // Portfel, ktory nie ma nic wspolnego ani z lisciem w drzewie, ani z organizatorem
+      const stranger = await fundedKeypair(conn);
+      const payerBefore = await conn.getBalance(stranger.publicKey);
+      const pollBefore  = await conn.getBalance(f.pollPda);
+
+      const sig = await castFrom(stranger, f);
+      const fee = await txFee(conn, sig);
+
+      const poll = await program.account.poll.fetch(f.pollPda);
       assert.equal(poll.totalVotes.toNumber(), 1, "total_votes powinno byc 1");
-      assert.deepEqual(
-        poll.voteCommitments[0],
-        Array.from(proof.voteCommitment),
-        "Zapisany commitment niezgodny z dowodem"
-      );
+      assert.deepEqual(poll.voteCommitments[0], Array.from(f.proof.voteCommitment));
 
-      const nullifierInfo = await provider.connection.getAccountInfo(nullifierPda);
-      assert.isNotNull(nullifierInfo, "Konto nullifiera powinno istniec");
-      assert.equal(nullifierInfo!.owner.toBase58(), program.programId.toBase58());
+      const nullifierAcc = await program.account.nullifierAccount.fetch(f.nullifierPda);
+      assert.deepEqual(nullifierAcc.nullifier, Array.from(f.proof.nullifier));
 
-      const nullifierAcc = await program.account.nullifierAccount.fetch(nullifierPda);
-      assert.deepEqual(nullifierAcc.nullifier, Array.from(proof.nullifier));
+      // Rent nullifiera wraca w calosci, oplata — stala TX_FEE_REFUND (5000).
+      // Przy standardowej oplacie 5000 lamportow platnik wychodzi dokladnie na zero.
+      // (Lokalny walidator potrafi pobrac inna oplate, dlatego bierzemy meta.fee.)
+      assert.equal(await conn.getBalance(stranger.publicKey), payerBefore - fee + TX_FEE,
+        "Platnik powinien odzyskac rent i oplate za podpis");
+      assert.equal(await conn.getBalance(f.pollPda), pollBefore - refund,
+        "Poll powinien oddac dokladnie rent nullifiera + oplate");
+    });
+
+    it("bez depozytu glos nadal przechodzi, tylko bez zwrotu", async () => {
+      const conn = provider.connection;
+      const f = await openPollAndProve(program, 0);
+      const payer = await fundedKeypair(conn);
+      const payerBefore = await conn.getBalance(payer.publicKey);
+      const pollBefore  = await conn.getBalance(f.pollPda);
+
+      const fee = await txFee(conn, await castFrom(payer, f));
+
+      const poll = await program.account.poll.fetch(f.pollPda);
+      assert.equal(poll.totalVotes.toNumber(), 1);
+      const rent = await conn.getMinimumBalanceForRentExemption(NULLIFIER_ACCOUNT_LEN);
+      assert.equal(await conn.getBalance(payer.publicKey), payerBefore - fee - rent,
+        "Bez depozytu platnik ponosi oplate i rent nullifiera");
+      assert.equal(await conn.getBalance(f.pollPda), pollBefore,
+        "Poll nie moze zejsc ponizej rentu");
+    });
+
+    it("ten sam dowod drugi raz jest odrzucany (nullifier juz uzyty)", async () => {
+      const conn = provider.connection;
+      const f = await openPollAndProve(program, 64 * (await refundPerVote(conn)));
+      await castFrom(await fundedKeypair(conn), f);
+
+      try {
+        await castFrom(await fundedKeypair(conn), f);
+        assert.fail("Drugi glos z tym samym nullifierem nie powinien przejsc");
+      } catch (err: any) {
+        assert.include(String(err.message ?? err) + JSON.stringify(err.logs ?? []), "already in use");
+      }
+      const poll = await program.account.poll.fetch(f.pollPda);
+      assert.equal(poll.totalVotes.toNumber(), 1);
     });
   });
 });
