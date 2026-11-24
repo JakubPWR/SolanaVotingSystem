@@ -1,11 +1,13 @@
 use anchor_lang::prelude::*;
 
 /// Glowny account glosowania.
-/// PDA: seeds = [b"poll", authority.pubkey]
+/// PDA: seeds = [b"poll", authority.pubkey, poll_id.to_le_bytes()]
 #[account]
 pub struct Poll {
     /// Organizator — jedyna osoba ktora moze zamknac Poll
     pub authority: Pubkey,
+    /// Numer glosowania w obrebie organizatora (czesc seedow PDA)
+    pub poll_id: u64,
     /// Root drzewa Merkle uprawnionych wyborcow (Poseidon hash)
     pub merkle_root: [u8; 32],
     /// Zaszyfrowane glosy: Poseidon(vote, salt) per wyborca
@@ -33,6 +35,7 @@ impl Poll {
     pub const LEN: usize =
         8                              // discriminator Anchor
         + 32                           // authority: Pubkey
+        + 8                            // poll_id: u64
         + 32                           // merkle_root: [u8; 32]
         + 4 + (32 * Self::MAX_VOTES)   // vote_commitments: Vec (4B prefix + dane)
         + 8                            // total_votes: u64
@@ -41,7 +44,7 @@ impl Poll {
         + 8                            // revealed: u64 (maska bitowa)
         + 1                            // is_open: bool
         + 1;                           // bump: u8
-        // Przy MAX_VOTES = 64: 8 + 32 + 32 + 4 + 2048 + 8 + 8 + 8 + 8 + 1 + 1 = 2158 B
+        // Przy MAX_VOTES = 64: 8 + 32 + 8 + 32 + 4 + 2048 + 8 + 8 + 8 + 8 + 1 + 1 = 2166 B
 }
 
 // Maska `revealed` ma 64 bity — wiecej glosow wymagaloby mapy bitow w Vec<u8>.

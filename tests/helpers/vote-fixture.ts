@@ -8,6 +8,8 @@ import { Program } from "@coral-xyz/anchor";
 import { VotingZk } from "../../target/types/voting_zk";
 import { MerkleTree, generateVoteProof, hexToBytes32, TREE_LEVELS, VoteProof } from "../../scripts/generate-proof";
 import { getPoseidonHasher } from "../../scripts/poseidon";
+import { voteIdFromPoll } from "../../scripts/vote-id";
+import { pollAddress } from "../../scripts/poll-address";
 import { createVoterIdentity, generatePrivKey, buildPathLocally, VoterIdentity } from "../../scripts/voter";
 
 export const NULLIFIER_ACCOUNT_LEN = 8 + 32 + 1; // = NullifierAccount::LEN
@@ -46,6 +48,7 @@ export async function fullDeposit(connection: anchor.web3.Connection, voters = 6
 export interface OpenPoll {
   program: Program<VotingZk>;
   organizer: anchor.web3.Keypair;
+  pollId: bigint;
   pollPda: anchor.web3.PublicKey;
   voters: VoterIdentity[];
   leaves: bigint[];
@@ -70,23 +73,25 @@ export interface PollWithVote {
 export async function openPoll(
   program: Program<VotingZk>,
   depositLamports: number,
-  nVoters = 8
+  nVoters = 8,
+  /** Ci sami wyborcy co w innym glosowaniu => identyczny merkle_root. */
+  reuseVoters?: VoterIdentity[],
+  /** Domyslnie: nowy organizator i poll_id = 1. */
+  opts: { organizer?: anchor.web3.Keypair; pollId?: bigint } = {}
 ): Promise<OpenPoll> {
-  const organizer = await fundedKeypair(program.provider.connection);
+  const organizer = opts.organizer ?? (await fundedKeypair(program.provider.connection));
+  const pollId = opts.pollId ?? BigInt(1);
   const hash = await getPoseidonHasher();
 
-  const voters = Array.from({ length: nVoters }, () => createVoterIdentity(hash));
+  const voters = reuseVoters ?? Array.from({ length: nVoters }, () => createVoterIdentity(hash));
   const leaves = voters.map((v) => v.leaf);
   const root = MerkleTree.fromLeaves(TREE_LEVELS, hash, leaves).getRoot();
   const rootBytes = Array.from(hexToBytes32(root));
 
-  const [pollPda] = anchor.web3.PublicKey.findProgramAddressSync(
-    [Buffer.from("poll"), organizer.publicKey.toBuffer()],
-    program.programId
-  );
+  const pollPda = pollAddress(program.programId, organizer.publicKey, pollId);
 
   await program.methods
-    .initializePoll(rootBytes, new anchor.BN(depositLamports))
+    .initializePoll(new anchor.BN(pollId.toString()), rootBytes, new anchor.BN(depositLamports))
     .accounts({
       authority:     organizer.publicKey,
       poll:          pollPda,
@@ -95,20 +100,22 @@ export async function openPoll(
     .signers([organizer])
     .rpc();
 
-  return { program, organizer, pollPda, voters, leaves, root, rootBytes };
+  return { program, organizer, pollId, pollPda, voters, leaves, root, rootBytes };
 }
 
 /** Wyborca nr `voterIndex` liczy sciezke z publicznej listy lisci i generuje dowod. */
 export async function proveVote(
   poll: OpenPoll,
   voterIndex: number,
-  vote: 0 | 1
+  vote: 0 | 1,
+  /** Tylko do testow: wymusza inny vote_id niz ten liczony z adresu Poll. */
+  voteIdOverride?: bigint
 ): Promise<PollWithVote> {
   const hash = await getPoseidonHasher();
   const me = poll.voters[voterIndex];
   const { path: merklePath, indices } =
     buildPathLocally(me, poll.leaves, TREE_LEVELS, hash, poll.root);
-  const voteId = BigInt("0x" + poll.pollPda.toBuffer().toString("hex").slice(0, 14));
+  const voteId = voteIdOverride ?? voteIdFromPoll(poll.pollPda);
   const salt = generatePrivKey();
 
   const proof = await generateVoteProof({

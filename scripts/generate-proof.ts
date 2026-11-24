@@ -15,6 +15,8 @@ import * as path from "path";
 import { MerkleTree } from "./merkle-tree";
 import { getPoseidonHasher } from "./poseidon";
 import { createVoterIdentity, generatePrivKey, buildPathLocally } from "./voter";
+import { voteIdFromPoll } from "./vote-id";
+import { Keypair } from "@solana/web3.js";
 
 export { MerkleTree } from "./merkle-tree";
 
@@ -31,7 +33,7 @@ export interface VoteInput {
   merkle_path: string[];   // hasze siostrzane (TREE_LEVELS = 6 elementow)
   merkle_indices: string[];// 0/1 na kazdym poziomie (TREE_LEVELS = 6 elementow)
   merkle_root: string;     // publiczny root on-chain
-  vote_id: string;         // adres Poll PDA jako liczba
+  vote_id: string;         // voteIdFromPoll(pollPda) — 31 bajtow adresu Poll jako liczba
 }
 
 export interface VoteProof {
@@ -151,7 +153,8 @@ async function demo() {
     merkle_path:    merklePath.map((p) => p.toString()),
     merkle_indices: indices.map((i) => i.toString()),
     merkle_root:    root.toString(),
-    vote_id:        BigInt("0x1234567890abcd").toString(), // przyklad: 7 bajtow adresu Poll PDA
+    // W prawdziwym glosowaniu: voteIdFromPoll(pollPda) ze scripts/vote-id.ts
+    vote_id:        voteIdFromPoll(Keypair.generate().publicKey).toString(),
   };
 
   try {

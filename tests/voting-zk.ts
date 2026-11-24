@@ -13,6 +13,7 @@ import { Program, AnchorError } from "@coral-xyz/anchor";
 import { VotingZk } from "../target/types/voting_zk";
 import { assert } from "chai";
 import * as crypto from "crypto";
+import { pollAddress } from "../scripts/poll-address";
 import {
   NULLIFIER_ACCOUNT_LEN, PollWithVote, TX_FEE, fundedKeypair, openPollAndProve,
   refundPerVote, terminateSnarkjs, txFee,
@@ -28,14 +29,11 @@ describe("voting-zk", () => {
   const merkleRoot = Array.from(crypto.randomBytes(32));
   const differentRoot = Array.from(crypto.randomBytes(32));
 
+  const POLL_ID = BigInt(1);
   let pollPda: anchor.web3.PublicKey;
-  let pollBump: number;
 
   before(async () => {
-    [pollPda, pollBump] = anchor.web3.PublicKey.findProgramAddressSync(
-      [Buffer.from("poll"), authority.publicKey.toBuffer()],
-      program.programId
-    );
+    pollPda = pollAddress(program.programId, authority.publicKey, POLL_ID);
   });
 
   // ----------------------------------------------------------------
@@ -44,7 +42,7 @@ describe("voting-zk", () => {
   describe("initialize_poll", () => {
     it("tworzy Poll account z poprawnymi wartosciami", async () => {
       await program.methods
-        .initializePoll(merkleRoot, new anchor.BN(0))
+        .initializePoll(new anchor.BN(1), merkleRoot, new anchor.BN(0))
         .accounts({
           authority:     authority.publicKey,
           poll:          pollPda,
@@ -66,7 +64,7 @@ describe("voting-zk", () => {
     it("nie mozna inicjalizowac dwa razy (PDA juz istnieje)", async () => {
       try {
         await program.methods
-          .initializePoll(merkleRoot, new anchor.BN(0))
+          .initializePoll(new anchor.BN(1), merkleRoot, new anchor.BN(0))
           .accounts({
             authority:     authority.publicKey,
             poll:          pollPda,
@@ -204,7 +202,7 @@ describe("voting-zk", () => {
         assert.fail("Powinno rzucic blad Unauthorized");
       } catch (err: any) {
         // Anchor nie znajdzie PDA dla fakeAuthority.publicKey
-        // (seeds = [b"poll", authority.key()]) => constraint violation
+        // (seeds = [b"poll", authority.key(), poll_id]) => constraint violation
         assert.ok(
           err.message.includes("Unauthorized") ||
           err.message.includes("seeds constraint"),
@@ -231,13 +229,10 @@ describe("voting-zk", () => {
       await provider.connection.confirmTransaction(sig);
 
       // Nowy Poll przez voter2 jako authority
-      [poll2Pda] = anchor.web3.PublicKey.findProgramAddressSync(
-        [Buffer.from("poll"), voter2.publicKey.toBuffer()],
-        program.programId
-      );
+      poll2Pda = pollAddress(program.programId, voter2.publicKey, 1);
 
       await program.methods
-        .initializePoll(merkleRoot, new anchor.BN(0))
+        .initializePoll(new anchor.BN(1), merkleRoot, new anchor.BN(0))
         .accounts({
           authority:     voter2.publicKey,
           poll:          poll2Pda,

@@ -25,6 +25,8 @@
  *   npm run demo
  * Zmienne srodowiskowe:
  *   CLUSTER          adres RPC (domyslnie http://127.0.0.1:8899)
+ *   WALLET           portfel organizatora (domyslnie ~/.config/solana/id.json)
+ *   POLL_ID          numer glosowania organizatora (domyslnie: biezacy czas w ms)
  *   RELAYER_URL      zewnetrzny relayer (`npm run relayer`); bez niej demo
  *                    uruchamia wlasnego relayera w tym procesie
  *   VOTE_RECEIPT_DIR katalog paragonow (domyslnie ~/.solana-voting-zk/receipts)
@@ -33,6 +35,7 @@
 import * as anchor from "@coral-xyz/anchor";
 import { Connection, Keypair, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
 import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import type { VotingZk } from "../../target/types/voting_zk";
 import { MerkleTree, generateVoteProof, hexToBytes32, TREE_LEVELS } from "../../scripts/generate-proof";
@@ -42,6 +45,8 @@ import {
   createReceipt, defaultReceiptDir, loadReceipt, saveReceipt, updateReceipt,
 } from "../../scripts/vote-receipt";
 import { relayReveal, relayVote } from "../../scripts/relayer-client";
+import { voteIdFromPoll } from "../../scripts/vote-id";
+import { pollAddress } from "../../scripts/poll-address";
 import { startRelayer, RunningRelayer } from "../../relayer/server";
 
 // ============================================================
@@ -49,6 +54,7 @@ import { startRelayer, RunningRelayer } from "../../relayer/server";
 // ============================================================
 
 const CLUSTER     = process.env.CLUSTER || "http://127.0.0.1:8899";
+const WALLET_PATH = process.env.WALLET || path.join(os.homedir(), ".config", "solana", "id.json");
 const RECEIPT_DIR = defaultReceiptDir();
 
 /** Musi sie zgadzac z NullifierAccount::LEN i TX_FEE_REFUND w programie. */
@@ -58,6 +64,18 @@ const TX_FEE_REFUND         = 5_000;
 // ============================================================
 // Pomocnicze funkcje
 // ============================================================
+
+function loadKeypair(filePath: string): Keypair {
+  const raw = JSON.parse(fs.readFileSync(filePath, "utf8"));
+  return Keypair.fromSecretKey(Uint8Array.from(raw));
+}
+
+async function airdropIfNeeded(connection: Connection, pubkey: PublicKey, minSol = 1) {
+  if ((await connection.getBalance(pubkey)) < minSol * LAMPORTS_PER_SOL) {
+    const sig = await connection.requestAirdrop(pubkey, 2 * LAMPORTS_PER_SOL);
+    await connection.confirmTransaction(sig, "confirmed");
+  }
+}
 
 async function fundedKeypair(connection: Connection, sol = 2): Promise<Keypair> {
   const kp = Keypair.generate();
@@ -91,10 +109,12 @@ async function main() {
   const idl = JSON.parse(fs.readFileSync(idlPath, "utf8")) as VotingZk;
   console.log(`Program: ${idl.address}\n`);
 
-  // Organizator: nowy portfel przy kazdym uruchomieniu. Poll PDA = [b"poll", authority],
-  // wiec jeden portfel moze miec tylko jedno glosowanie — swiezy portfel pozwala
-  // uruchamiac demo wielokrotnie.
-  const organizer = await fundedKeypair(connection);
+  // Organizator: STALY portfel. Kazde uruchomienie to nowe glosowanie tego samego
+  // organizatora — rozni je poll_id (Poll PDA = [b"poll", authority, poll_id]).
+  const organizer = loadKeypair(WALLET_PATH);
+  await airdropIfNeeded(connection, organizer.publicKey);
+  const pollId = BigInt(process.env.POLL_ID ?? Date.now());
+  console.log(`Organizator: ${organizer.publicKey.toBase58()} (glosowanie nr ${pollId})`);
   const provider = new anchor.AnchorProvider(
     connection,
     new anchor.Wallet(organizer),
@@ -150,13 +170,10 @@ async function main() {
     const nullifierRent = await connection.getMinimumBalanceForRentExemption(NULLIFIER_ACCOUNT_LEN);
     const deposit = registeredLeaves.length * (nullifierRent + 2 * TX_FEE_REFUND);
 
-    const [pollPda] = PublicKey.findProgramAddressSync(
-      [Buffer.from("poll"), organizer.publicKey.toBuffer()],
-      program.programId
-    );
+    const pollPda = pollAddress(program.programId, organizer.publicKey, pollId);
     const initSig = await program.methods
-      .initializePoll(merkleRootBytes, new anchor.BN(deposit))
-      .accounts({ authority: organizer.publicKey } as any)
+      .initializePoll(new anchor.BN(pollId.toString()), merkleRootBytes, new anchor.BN(deposit))
+      .accounts({ authority: organizer.publicKey, poll: pollPda } as any)
       .rpc();
     console.log(`Poll: ${pollPda.toBase58()}`);
     console.log(`Depozyt: ${deposit / LAMPORTS_PER_SOL} SOL`);
@@ -180,8 +197,8 @@ async function main() {
 
     const vote = 1 as const;
     const salt = generatePrivKey();
-    // = vk::vote_id_from_poll w programie (pierwsze 7 bajtow adresu Poll)
-    const voteId = BigInt("0x" + pollPda.toBuffer().toString("hex").slice(0, 14));
+    // vote_id wiaze dowod z TYM glosowaniem (= vk::vote_id_from_poll w programie)
+    const voteId = voteIdFromPoll(pollPda);
 
     const proof = await generateVoteProof({
       priv_key:       me.privKey.toString(),
@@ -215,7 +232,7 @@ async function main() {
     console.log("\n--- Krok 7: Organizator zamyka glosowanie ---");
     const closeSig = await program.methods
       .closePoll()
-      .accounts({ authority: organizer.publicKey } as any)
+      .accounts({ authority: organizer.publicKey, poll: pollPda } as any)
       .rpc();
     console.log(`Glosowanie zamkniete. Transakcja: ${closeSig}`);
 
