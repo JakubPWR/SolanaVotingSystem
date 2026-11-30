@@ -13,6 +13,8 @@
     "generate:proof": "npx ts-node scripts/generate-proof.ts",
     "relayer": "ts-node --files -P ./tsconfig.json relayer/server.ts",
     "demo": "ts-node --files -P ./tsconfig.json app/src/index.ts",
+    "demo:attacks": "ts-node --files -P ./tsconfig.json app/src/attacks.ts",
+    "poll": "ts-node --files -P ./tsconfig.json scripts/manual-poll.ts",
     "app:dev": "cd app && npm run dev",
     "app:build": "cd app && npm run build"
   },

@@ -3,7 +3,7 @@
  *
  * Scenariusz na jednym glosowaniu (8 zarejestrowanych wyborcow):
  *   - wyborca A glosuje "za", wyborca B "przeciw" — przez relayera, z paragonem zapisanym PRZED wysylka,
- *   - po zamknieciu: A ujawnia przez relayera (z paragonu z dysku), B bezposrednio z obcego portfela,
+ *   - po zakonczeniu glosowania: A ujawnia przez relayera (z paragonu z dysku), B bezposrednio z obcego portfela,
  *   - proby oszustwa (drugie ujawnienie, zly salt, glos 2, salt >= modul) sa odrzucane.
  *
  * Uruchamiane w ramach `npm test` (anchor test — wymaga walidatora).
@@ -24,7 +24,7 @@ import {
   createReceipt, loadReceipt, saveReceipt, updateReceipt, VoteReceipt,
 } from "../scripts/vote-receipt";
 import {
-  OpenPoll, PollWithVote, TX_FEE, closePoll, fullDeposit, fundedKeypair, openPoll,
+  OpenPoll, PollWithVote, TX_FEE, endVoting, fullDeposit, fundedKeypair, openPoll,
   proveVote, terminateSnarkjs, txFee,
 } from "./helpers/vote-fixture";
 
@@ -74,7 +74,7 @@ describe("reveal_vote", () => {
     voteB = await proveVote(poll, 5, 0);
 
     // Wyborca A: paragon zapisany PRZED wyslaniem glosu, potem glos przez relayera
-    saveReceipt(createReceipt(poll.pollPda.toBase58(), 1, voteA.salt, voteA.proof), receiptDir);
+    saveReceipt(createReceipt(poll.pollPda.toBase58(), 1, voteA.salt, voteA.proof, poll.revealEndsAt), receiptDir);
     const sigA = await relayVote(relayer.url, poll.pollPda, voteA.proof);
     updateReceipt(poll.pollPda.toBase58(), { castSignature: sigA }, receiptDir);
 
@@ -113,18 +113,18 @@ describe("reveal_vote", () => {
     );
   });
 
-  it("ujawnienie przed zamknieciem jest odrzucane (PollStillOpen)", async () => {
+  it("ujawnienie w trakcie glosowania jest odrzucane (VotingNotEnded)", async () => {
     await expectError(
       revealFrom(await fundedKeypair(conn), 1, saltBytes(voteA.salt)),
-      "PollStillOpen"
+      "VotingNotEnded"
     );
     // Relayer sprawdza to jeszcze przed symulacja
     const receipt = loadReceipt(poll.pollPda.toBase58(), receiptDir)!;
-    await expectError(relayReveal(relayer.url, receipt), "jeszcze otwarte");
+    await expectError(relayReveal(relayer.url, receipt), "Glosowanie jeszcze trwa");
   });
 
-  it("po zamknieciu: ujawnienie przez relayera z paragonu liczy glos, relayer wychodzi na zero", async () => {
-    await closePoll(program, poll);
+  it("po zakonczeniu glosowania: ujawnienie przez relayera z paragonu liczy glos, relayer wychodzi na zero", async () => {
+    await endVoting(program, poll);
 
     const receipt: VoteReceipt = loadReceipt(poll.pollPda.toBase58(), receiptDir)!;
     const before = await conn.getBalance(relayerKp.publicKey);

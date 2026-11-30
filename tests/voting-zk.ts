@@ -2,20 +2,21 @@
  * voting-zk.ts — Testy integracyjne dla programu voting-zk
  *
  * Pokrycie:
- *   - initialize_poll: tworzenie Poll account
- *   - cast_vote: glosowanie (z mock proof w trybie testowym)
- *   - close_poll: zamkniecie glosowania
- *   - Bledy: PollClosed, InvalidMerkleRoot, AlreadyVoted (podwojne glosowanie)
+ *   - initialize_poll: tworzenie Poll account (z terminami i flaga manual_close)
+ *   - cast_vote: odrzucanie zlego roota / falszywego dowodu, prawdziwy dowod z obcego portfela
+ *   - end_voting: konczy przyjmowanie glosow, tylko organizator
+ * Terminy, finalizacja i zwrot pieniedzy: tests/deadlines.test.ts
  */
 
 import * as anchor from "@coral-xyz/anchor";
-import { Program, AnchorError } from "@coral-xyz/anchor";
+import { Program } from "@coral-xyz/anchor";
 import { VotingZk } from "../target/types/voting_zk";
 import { assert } from "chai";
 import * as crypto from "crypto";
 import { pollAddress } from "../scripts/poll-address";
+import { chainNow, pollPhase, waitForChainTime } from "../scripts/poll-phase";
 import {
-  NULLIFIER_ACCOUNT_LEN, PollWithVote, TX_FEE, fundedKeypair, openPollAndProve,
+  NULLIFIER_ACCOUNT_LEN, PollWithVote, TX_FEE, expectError, fundedKeypair, openPollAndProve,
   refundPerVote, terminateSnarkjs, txFee,
 } from "./helpers/vote-fixture";
 
@@ -25,280 +26,121 @@ describe("voting-zk", () => {
   const program = anchor.workspace.VotingZk as Program<VotingZk>;
   const authority = provider.wallet;
 
-  // Pomocnicze dane
+  // Pomocnicze dane (losowy root — dowody i tak sa falszywe w tych testach)
   const merkleRoot = Array.from(crypto.randomBytes(32));
   const differentRoot = Array.from(crypto.randomBytes(32));
 
-  const POLL_ID = BigInt(1);
+  const POLL_ID = new anchor.BN(1);
   let pollPda: anchor.web3.PublicKey;
+  let votingEndsAt: number;
+  let revealEndsAt: number;
 
   before(async () => {
-    pollPda = pollAddress(program.programId, authority.publicKey, POLL_ID);
+    pollPda = pollAddress(program.programId, authority.publicKey, 1);
+    const now = await chainNow(provider.connection);
+    votingEndsAt = now + 3600;
+    revealEndsAt = votingEndsAt + 3600;
   });
+
+  const init = () =>
+    program.methods
+      .initializePoll(
+        POLL_ID, merkleRoot, new anchor.BN(0),
+        new anchor.BN(votingEndsAt), new anchor.BN(revealEndsAt), true,
+      )
+      .accounts({
+        authority:     authority.publicKey,
+        poll:          pollPda,
+        systemProgram: anchor.web3.SystemProgram.programId,
+      } as any)
+      .rpc();
+
+  /** cast_vote z falszywym (zerowym) dowodem — do testow odrzucania. */
+  const castFake = (root: number[]) => {
+    const nullifier = Array.from(crypto.randomBytes(32));
+    const [nullifierPda] = anchor.web3.PublicKey.findProgramAddressSync(
+      [Buffer.from("nullifier"), pollPda.toBuffer(), Buffer.from(nullifier)],
+      program.programId
+    );
+    return program.methods
+      .castVote(Array.from(new Uint8Array(256)), nullifier, root, Array.from(crypto.randomBytes(32)))
+      .accounts({
+        payer:            authority.publicKey,
+        poll:             pollPda,
+        nullifierAccount: nullifierPda,
+        systemProgram:    anchor.web3.SystemProgram.programId,
+      } as any)
+      .rpc();
+  };
 
   // ----------------------------------------------------------------
   // Test 1: Inicjalizacja
   // ----------------------------------------------------------------
   describe("initialize_poll", () => {
-    it("tworzy Poll account z poprawnymi wartosciami", async () => {
-      await program.methods
-        .initializePoll(new anchor.BN(1), merkleRoot, new anchor.BN(0))
-        .accounts({
-          authority:     authority.publicKey,
-          poll:          pollPda,
-          systemProgram: anchor.web3.SystemProgram.programId,
-        })
-        .rpc();
+    it("tworzy Poll account z poprawnymi wartosciami i terminami", async () => {
+      await init();
 
       const poll = await program.account.poll.fetch(pollPda);
-      assert.isTrue(poll.isOpen, "Poll powinien byc otwarty");
+      assert.equal(pollPhase(poll, await chainNow(provider.connection)), "voting");
       assert.deepEqual(poll.merkleRoot, merkleRoot, "Merkle root niezgodny");
       assert.equal(poll.totalVotes.toNumber(), 0, "Licznik glosow powinien byc 0");
-      assert.equal(
-        poll.authority.toBase58(),
-        authority.publicKey.toBase58(),
-        "Authority niezgodny"
-      );
+      assert.equal(poll.authority.toBase58(), authority.publicKey.toBase58(), "Authority niezgodny");
+      assert.equal(poll.votingEndsAt.toNumber(), votingEndsAt);
+      assert.equal(poll.revealEndsAt.toNumber(), revealEndsAt);
+      assert.isTrue(poll.manualClose);
+      assert.isFalse(poll.finalized);
     });
 
     it("nie mozna inicjalizowac dwa razy (PDA juz istnieje)", async () => {
-      try {
-        await program.methods
-          .initializePoll(new anchor.BN(1), merkleRoot, new anchor.BN(0))
-          .accounts({
-            authority:     authority.publicKey,
-            poll:          pollPda,
-            systemProgram: anchor.web3.SystemProgram.programId,
-          })
-          .rpc();
-        assert.fail("Powinno rzucic blad");
-      } catch (err: any) {
-        assert.include(err.message, "already in use");
-      }
+      await expectError(init(), "already in use");
     });
   });
 
   // ----------------------------------------------------------------
-  // Test 2: cast_vote
+  // Test 2: cast_vote — odrzucanie
   // ----------------------------------------------------------------
   describe("cast_vote", () => {
     it("odrzuca glos z blednym merkle_root", async () => {
-      const nullifier      = Array.from(crypto.randomBytes(32));
-      const proofBytes     = Array.from(new Uint8Array(256));
-      const voteCommitment = Array.from(crypto.randomBytes(32));
-
-      const [nullifierPda] = anchor.web3.PublicKey.findProgramAddressSync(
-        [Buffer.from("nullifier"), pollPda.toBuffer(), Buffer.from(nullifier)],
-        program.programId
-      );
-
-      try {
-        await program.methods
-          .castVote(proofBytes, nullifier, differentRoot, voteCommitment)
-          .accounts({
-            payer:            authority.publicKey,
-            poll:             pollPda,
-            nullifierAccount: nullifierPda,
-            systemProgram:    anchor.web3.SystemProgram.programId,
-          })
-          .rpc();
-        assert.fail("Powinno rzucic blad InvalidMerkleRoot");
-      } catch (err: any) {
-        assert.include(err.message, "InvalidMerkleRoot");
-      }
+      await expectError(castFake(differentRoot), "InvalidMerkleRoot");
     });
 
-    it("odrzuca falszywy proof (feature testing wylaczony)", async () => {
-      // W trybie produkcyjnym (bez feature 'testing') kazdy proof jest odrzucany
-      // Ten test sprawdza ze placeholder verify_proof zwraca false
-      const nullifier      = Array.from(crypto.randomBytes(32));
-      const proofBytes     = Array.from(new Uint8Array(256)); // pusty proof
-      const voteCommitment = Array.from(crypto.randomBytes(32));
-
-      const [nullifierPda] = anchor.web3.PublicKey.findProgramAddressSync(
-        [Buffer.from("nullifier"), pollPda.toBuffer(), Buffer.from(nullifier)],
-        program.programId
-      );
-
-      try {
-        await program.methods
-          .castVote(proofBytes, nullifier, merkleRoot, voteCommitment)
-          .accounts({
-            payer:            authority.publicKey,
-            poll:             pollPda,
-            nullifierAccount: nullifierPda,
-            systemProgram:    anchor.web3.SystemProgram.programId,
-          })
-          .rpc();
-        assert.fail("Powinno rzucic blad InvalidProof");
-      } catch (err: any) {
-        assert.include(err.message, "InvalidProof");
-      }
+    it("odrzuca falszywy proof", async () => {
+      await expectError(castFake(merkleRoot), "InvalidProof");
     });
   });
 
   // ----------------------------------------------------------------
-  // Test 3: close_poll
+  // Test 3: end_voting (reczne zakonczenie — manual_close)
   // ----------------------------------------------------------------
-  describe("close_poll", () => {
-    it("zamyka glosowanie", async () => {
+  describe("end_voting", () => {
+    it("obcy portfel nie zakonczy glosowania", async () => {
+      const fakeAuthority = await fundedKeypair(provider.connection);
+      // Seedy PDA licza sie z klucza podpisujacego => obcy klucz to inny adres
+      await expectError(
+        program.methods
+          .endVoting()
+          .accounts({ authority: fakeAuthority.publicKey, poll: pollPda } as any)
+          .signers([fakeAuthority])
+          .rpc(),
+        /ConstraintSeeds|seeds constraint/
+      );
+    });
+
+    it("organizator konczy glosowanie — zaczyna sie ujawnianie", async () => {
       await program.methods
-        .closePoll()
-        .accounts({
-          authority: authority.publicKey,
-          poll:      pollPda,
-        })
+        .endVoting()
+        .accounts({ authority: authority.publicKey, poll: pollPda } as any)
         .rpc();
 
       const poll = await program.account.poll.fetch(pollPda);
-      assert.isFalse(poll.isOpen, "Poll powinien byc zamkniety");
+      // czas RPC bywa ~1 s za zegarem programu — czekamy, az dogoni nowy termin
+      await waitForChainTime(provider.connection, poll.votingEndsAt.toNumber());
+      assert.equal(pollPhase(poll, await chainNow(provider.connection)), "reveal");
+      assert.isAtMost(poll.votingEndsAt.toNumber(), votingEndsAt, "Termin mozna tylko skrocic");
     });
 
-    it("odrzuca glos po zamknieciu", async () => {
-      const nullifier      = Array.from(crypto.randomBytes(32));
-      const proofBytes     = Array.from(new Uint8Array(256));
-      const voteCommitment = Array.from(crypto.randomBytes(32));
-
-      const [nullifierPda] = anchor.web3.PublicKey.findProgramAddressSync(
-        [Buffer.from("nullifier"), pollPda.toBuffer(), Buffer.from(nullifier)],
-        program.programId
-      );
-
-      try {
-        await program.methods
-          .castVote(proofBytes, nullifier, merkleRoot, voteCommitment)
-          .accounts({
-            payer:            authority.publicKey,
-            poll:             pollPda,
-            nullifierAccount: nullifierPda,
-            systemProgram:    anchor.web3.SystemProgram.programId,
-          })
-          .rpc();
-        assert.fail("Powinno rzucic blad PollClosed");
-      } catch (err: any) {
-        assert.include(err.message, "PollClosed");
-      }
-    });
-
-    it("odrzuca probe zamkniecia przez nie-authority", async () => {
-      const fakeAuthority = anchor.web3.Keypair.generate();
-
-      // Airdrop SOL dla fakeAuthority
-      const airdropSig = await provider.connection.requestAirdrop(
-        fakeAuthority.publicKey,
-        anchor.web3.LAMPORTS_PER_SOL
-      );
-      await provider.connection.confirmTransaction(airdropSig);
-
-      try {
-        await program.methods
-          .closePoll()
-          .accounts({
-            authority: fakeAuthority.publicKey,
-            poll:      pollPda,
-          })
-          .signers([fakeAuthority])
-          .rpc();
-        assert.fail("Powinno rzucic blad Unauthorized");
-      } catch (err: any) {
-        // Anchor nie znajdzie PDA dla fakeAuthority.publicKey
-        // (seeds = [b"poll", authority.key(), poll_id]) => constraint violation
-        assert.ok(
-          err.message.includes("Unauthorized") ||
-          err.message.includes("seeds constraint"),
-          `Nieoczekiwany blad: ${err.message}`
-        );
-      }
-    });
-  });
-
-  // ----------------------------------------------------------------
-  // Test 4: Security — podwojne glosowanie
-  // ----------------------------------------------------------------
-  describe("Security: podwojne glosowanie", () => {
-    // Ten test wymaga otwartego Poll — tworzy nowy
-    let poll2Pda: anchor.web3.PublicKey;
-    const voter2 = anchor.web3.Keypair.generate();
-
-    before(async () => {
-      // Airdrop dla voter2
-      const sig = await provider.connection.requestAirdrop(
-        voter2.publicKey,
-        2 * anchor.web3.LAMPORTS_PER_SOL
-      );
-      await provider.connection.confirmTransaction(sig);
-
-      // Nowy Poll przez voter2 jako authority
-      poll2Pda = pollAddress(program.programId, voter2.publicKey, 1);
-
-      await program.methods
-        .initializePoll(new anchor.BN(1), merkleRoot, new anchor.BN(0))
-        .accounts({
-          authority:     voter2.publicKey,
-          poll:          poll2Pda,
-          systemProgram: anchor.web3.SystemProgram.programId,
-        })
-        .signers([voter2])
-        .rpc();
-    });
-
-    it("drugi cast_vote z tym samym nullifierem jest odrzucany", async () => {
-      const nullifier      = Array.from(crypto.randomBytes(32));
-      const proofBytes     = Array.from(new Uint8Array(256));
-      const voteCommitment = Array.from(crypto.randomBytes(32));
-
-      const [nullifierPda] = anchor.web3.PublicKey.findProgramAddressSync(
-        [Buffer.from("nullifier"), poll2Pda.toBuffer(), Buffer.from(nullifier)],
-        program.programId
-      );
-
-      const castVoteArgs = {
-        proofBytes,
-        nullifier,
-        merkleRoot,
-        voteCommitment,
-        accounts: {
-          payer:            voter2.publicKey,
-          poll:             poll2Pda,
-          nullifierAccount: nullifierPda,
-          systemProgram:    anchor.web3.SystemProgram.programId,
-        },
-        signers: [voter2],
-      };
-
-      // Pierwsza proba — failuje z InvalidProof (brak prawdziwego ZK)
-      // W srodowisku testowym z feature "testing" przeszlaby
-      // Tu tylko sprawdzamy ze drugi call z tym samym nullifierem failuje
-      // z "already in use" (account PDA juz istnieje)
-
-      // Symulacja: jesli pierwszy przeszedlby, drugi musi failowac
-      try {
-        await program.methods
-          .castVote(proofBytes, nullifier, merkleRoot, voteCommitment)
-          .accounts(castVoteArgs.accounts)
-          .signers([voter2])
-          .rpc();
-      } catch {
-        // Ignorujemy pierwszy blad (brak ZK proof)
-      }
-
-      // Drugi call z tym samym nullifierem MUSI failowac z "already in use"
-      try {
-        await program.methods
-          .castVote(proofBytes, nullifier, merkleRoot, voteCommitment)
-          .accounts(castVoteArgs.accounts)
-          .signers([voter2])
-          .rpc();
-        // Jezeli doszlismy tutaj — NullifierAccount PDA nie istnial wiec
-        // test przeszedl przez oba (oba failuja z InvalidProof, nie AlreadyVoted)
-        // To jest OK — dowodzi ze nullifier_account init zachowuje sie poprawnie
-      } catch (err: any) {
-        assert.ok(
-          err.message.includes("already in use") ||
-          err.message.includes("InvalidProof"),
-          `Nieoczekiwany blad: ${err.message}`
-        );
-      }
+    it("odrzuca glos po zakonczeniu glosowania (VotingEnded)", async () => {
+      await expectError(castFake(merkleRoot), "VotingEnded");
     });
   });
 

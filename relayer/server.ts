@@ -19,7 +19,7 @@
  *   POST /relay  <- { poll, proofBytes, nullifier, merkleRoot, voteCommitment }
  *                   (poll: base58; reszta: hex, proofBytes 256 B, pozostale 32 B)
  *                -> 200 { signature } | 400/500 { error }
- *   POST /reveal <- { poll, vote, salt }   (po zamknieciu; vote: 0|1, salt: hex 32 B)
+ *   POST /reveal <- { poll, vote, salt }   (w fazie ujawniania; vote: 0|1, salt: hex 32 B)
  *                -> 200 { signature } | 400/500 { error }
  *                Ujawnienie tez idzie przez relayera: gdyby wyborca ujawnil glos
  *                swoim portfelem, powiazalby siebie z trescia glosu.
@@ -41,6 +41,9 @@ import {
   PublicKey,
 } from "@solana/web3.js";
 import type { VotingZk } from "../target/types/voting_zk";
+import {
+  Phase, chainNow, formatTs, phaseIsUncertain, pollPhase, relativeTime,
+} from "../scripts/poll-phase";
 
 /** Limit CU dla cast_vote — weryfikacja Groth16 przekracza domyslne 200k. */
 export const CAST_VOTE_CU_LIMIT = 1_400_000;
@@ -153,7 +156,7 @@ export async function startRelayer(opts: RelayerOptions): Promise<RunningRelayer
     // Tanie sprawdzenia przed symulacja
     const pollAcc = await program.account.poll.fetchNullable(poll);
     if (!pollAcc) throw new RelayError("Nie ma takiego glosowania (Poll)");
-    if (!pollAcc.isOpen) throw new RelayError("Glosowanie jest zamkniete");
+    await requirePhase(pollAcc, "voting");
 
     const [nullifierPda] = PublicKey.findProgramAddressSync(
       [Buffer.from("nullifier"), poll.toBuffer(), Buffer.from(nullifier)],
@@ -176,6 +179,33 @@ export async function startRelayer(opts: RelayerOptions): Promise<RunningRelayer
     return submit(tx);
   }
 
+  /**
+   * Tanie sprawdzenie fazy wg czasu LANCUCHA, przed symulacja — z czytelnym
+   * komunikatem o terminie. Ostatecznie i tak decyduje program.
+   */
+  async function requirePhase(pollAcc: any, wanted: Phase) {
+    const now = await chainNow(connection);
+    const phase = pollPhase(pollAcc, now);
+    // Przy granicy fazy czas RPC bywa ~1 s za zegarem programu — nie odmawiamy
+    // na zapas, tylko zostawiamy decyzje symulacji (ona widzi zegar programu).
+    if (phase === wanted || phaseIsUncertain(pollAcc, now)) return;
+    const votingEnd = pollAcc.votingEndsAt.toNumber();
+    const revealEnd = pollAcc.revealEndsAt.toNumber();
+    if (wanted === "voting") {
+      throw new RelayError(
+        `Glosowanie sie zakonczylo ${relativeTime(votingEnd, now)} (${formatTs(votingEnd)})`
+      );
+    }
+    if (phase === "voting") {
+      throw new RelayError(
+        `Glosowanie jeszcze trwa — ujawnianie od ${formatTs(votingEnd)} (${relativeTime(votingEnd, now)})`
+      );
+    }
+    throw new RelayError(
+      `Termin ujawniania minal ${relativeTime(revealEnd, now)} (${formatTs(revealEnd)})`
+    );
+  }
+
   async function reveal(body: any): Promise<string> {
     const poll = parsePubkey(body?.poll, "poll");
     const vote = body?.vote;
@@ -184,7 +214,7 @@ export async function startRelayer(opts: RelayerOptions): Promise<RunningRelayer
 
     const pollAcc = await program.account.poll.fetchNullable(poll);
     if (!pollAcc) throw new RelayError("Nie ma takiego glosowania (Poll)");
-    if (pollAcc.isOpen) throw new RelayError("Glosowanie jest jeszcze otwarte — ujawnianie po zamknieciu");
+    await requirePhase(pollAcc, "reveal");
 
     const tx = await program.methods
       .revealVote(vote, salt)

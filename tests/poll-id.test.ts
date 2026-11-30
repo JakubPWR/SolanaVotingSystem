@@ -13,8 +13,9 @@ import { VotingZk } from "../target/types/voting_zk";
 import { assert } from "chai";
 import { pollAddress, pollIdSeed, U64_MAX } from "../scripts/poll-address";
 import { voteIdFromPoll } from "../scripts/vote-id";
+import { chainNow, pollPhase, waitForChainTime } from "../scripts/poll-phase";
 import {
-  OpenPoll, PollWithVote, closePoll, fundedKeypair, openPoll, proveVote, terminateSnarkjs,
+  OpenPoll, PollWithVote, endVoting, fundedKeypair, openPoll, proveVote, terminateSnarkjs,
 } from "./helpers/vote-fixture";
 
 describe("poll_id: wiele glosowan jednego organizatora", () => {
@@ -82,15 +83,18 @@ describe("poll_id: wiele glosowan jednego organizatora", () => {
     }
   });
 
-  it("glosowania sa niezalezne: glos i zamkniecie jednego nie dotyka drugiego", async () => {
+  it("glosowania sa niezalezne: glos i zakonczenie jednego nie dotyka drugiego", async () => {
     await castInto(poll1, await proveVote(poll1, 2, 1));
-    await closePoll(program, poll1);
+    await endVoting(program, poll1);
 
     const p1 = await program.account.poll.fetch(poll1.pollPda);
     const p2 = await program.account.poll.fetch(poll2.pollPda);
-    assert.isFalse(p1.isOpen);
+    // czas RPC bywa ~1 s za zegarem programu — czekamy, az dogoni nowy termin
+    await waitForChainTime(provider.connection, p1.votingEndsAt.toNumber());
+    const now = await chainNow(provider.connection);
+    assert.equal(pollPhase(p1, now), "reveal");
     assert.equal(p1.totalVotes.toNumber(), 1);
-    assert.isTrue(p2.isOpen, "Zamkniecie glosowania 1 nie moze zamknac glosowania 2");
+    assert.equal(pollPhase(p2, now), "voting", "Zakonczenie glosowania 1 nie moze zakonczyc glosowania 2");
     assert.equal(p2.totalVotes.toNumber(), 0);
 
     // Ten sam wyborca glosuje w otwartym glosowaniu 2 (inny vote_id => inny nullifier)
@@ -99,20 +103,21 @@ describe("poll_id: wiele glosowan jednego organizatora", () => {
     assert.notEqual(voteIdFromPoll(poll1.pollPda), voteIdFromPoll(poll2.pollPda));
   });
 
-  it("obcy portfel nie zamknie glosowania organizatora", async () => {
+  it("obcy portfel nie zakonczy glosowania organizatora", async () => {
     const stranger = await fundedKeypair(provider.connection);
     try {
       await program.methods
-        .closePoll()
+        .endVoting()
         .accounts({ authority: stranger.publicKey, poll: poll2.pollPda } as any)
         .signers([stranger])
         .rpc();
-      assert.fail("Obcy nie powinien zamknac glosowania");
+      assert.fail("Obcy nie powinien zakonczyc glosowania");
     } catch (err: any) {
       const text = String(err?.message ?? err) + JSON.stringify(err?.logs ?? []);
       assert.isTrue(/ConstraintSeeds|seeds constraint|Unauthorized/.test(text), `Nieoczekiwany blad:\n${text}`);
     }
-    assert.isTrue((await program.account.poll.fetch(poll2.pollPda)).isOpen);
+    const p2 = await program.account.poll.fetch(poll2.pollPda);
+    assert.equal(pollPhase(p2, await chainNow(provider.connection)), "voting");
   });
 
   it("poll_id obejmuje caly zakres u64 (0 i 2^64-1)", async () => {

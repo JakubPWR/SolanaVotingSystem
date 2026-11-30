@@ -33,12 +33,34 @@ pub mod voting_zk {
     /// PDA [b"poll", authority, poll_id (u64 LE)], wiec jeden organizator moze miec
     /// dowolnie wiele glosowan (takze rownolegle) pod stalym, znanym portfelem.
     /// Ten sam poll_id drugi raz => `already in use`.
+    ///
+    /// Terminy (unix, s) wyznaczaja fazy — patrz `Poll::phase`:
+    ///   glosowanie: teraz < voting_ends_at; ujawnianie: do reveal_ends_at;
+    ///   potem `finalize_poll` (wywolac moze kazdy).
+    /// `manual_close` — organizator moze recznie skracac fazy (end_voting / end_reveal),
+    /// np. na potrzeby prezentacji. Flaga jest publiczna w koncie Poll.
     pub fn initialize_poll(
         ctx: Context<InitializePoll>,
         poll_id: u64,
         merkle_root: [u8; 32],
         deposit: u64,
+        voting_ends_at: i64,
+        reveal_ends_at: i64,
+        manual_close: bool,
     ) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        require!(
+            now < voting_ends_at && voting_ends_at < reveal_ends_at,
+            VotingError::InvalidDeadlines
+        );
+        // Bez recznego zamykania terminy sa nienaruszalne — wyborcy musza miec
+        // realny czas na ujawnienie. Z manual_close organizator i tak moze jawnie
+        // skrocic fazy, wiec minimum nic by nie chronilo.
+        require!(
+            manual_close || reveal_ends_at - voting_ends_at >= Poll::MIN_REVEAL_WINDOW_SECS,
+            VotingError::RevealWindowTooShort
+        );
+
         if deposit > 0 {
             system_program::transfer(
                 CpiContext::new(
@@ -61,7 +83,10 @@ pub mod voting_zk {
         poll.votes_yes        = 0;
         poll.votes_no         = 0;
         poll.revealed         = 0;
-        poll.is_open          = true;
+        poll.voting_ends_at   = voting_ends_at;
+        poll.reveal_ends_at   = reveal_ends_at;
+        poll.manual_close     = manual_close;
+        poll.finalized        = false;
         poll.bump             = ctx.bumps.poll;
 
         emit!(PollInitialized {
@@ -70,6 +95,9 @@ pub mod voting_zk {
             poll_id,
             merkle_root,
             deposit,
+            voting_ends_at,
+            reveal_ends_at,
+            manual_close,
         });
 
         Ok(())
@@ -87,7 +115,8 @@ pub mod voting_zk {
         let poll = &mut ctx.accounts.poll;
 
         // --- Walidacje stanu ---
-        require!(poll.is_open, VotingError::PollClosed);
+        let now = Clock::get()?.unix_timestamp;
+        require!(poll.phase(now) == Phase::Voting, VotingError::VotingEnded);
         require!(
             poll.vote_commitments.len() < Poll::MAX_VOTES,
             VotingError::PollFull
@@ -145,7 +174,7 @@ pub mod voting_zk {
         Ok(())
     }
 
-    /// Ujawnienie glosu po zamknieciu glosowania.
+    /// Ujawnienie glosu — tylko w fazie ujawniania (voting_ends_at <= teraz < reveal_ends_at).
     ///
     /// Uprawnieniem jest znajomosc (vote, salt) — NIE portfel. Transakcje moze wiec
     /// wyslac ktokolwiek (w praktyce relayer), dzieki czemu portfel wyborcy nie
@@ -160,7 +189,11 @@ pub mod voting_zk {
         salt: [u8; 32],
     ) -> Result<()> {
         let poll = &mut ctx.accounts.poll;
-        require!(!poll.is_open, VotingError::PollStillOpen);
+        match poll.phase(Clock::get()?.unix_timestamp) {
+            Phase::Reveal => {}
+            Phase::Voting => return err!(VotingError::VotingNotEnded),
+            Phase::Ended | Phase::Finalized => return err!(VotingError::RevealEnded),
+        }
         require!(vote <= 1, VotingError::InvalidVote);
         // Syscall Poseidona odrzuca wejscia >= r, ale on-chain zwraca tylko ogolny
         // kod bledu — sprawdzamy wiec sami, zeby blad byl jednoznaczny.
@@ -212,23 +245,140 @@ pub mod voting_zk {
         Ok(())
     }
 
-    /// Zamkniecie glosowania — tylko authority.
-    /// Po zamknieciu nowe glosy nie sa przyjmowane.
-    pub fn close_poll(ctx: Context<ClosePoll>) -> Result<()> {
-        require!(
-            ctx.accounts.authority.key() == ctx.accounts.poll.authority,
-            VotingError::Unauthorized
-        );
-        ctx.accounts.poll.is_open = false;
+    /// Reczne zakonczenie glosowania (tylko organizator, tylko gdy manual_close).
+    /// Ustawia voting_ends_at = teraz — od razu zaczyna sie faza ujawniania.
+    /// Mozna tylko skracac: nie da sie ponownie otworzyc glosowania.
+    pub fn end_voting(ctx: Context<EndPhase>) -> Result<()> {
+        let poll = &mut ctx.accounts.poll;
+        require!(poll.manual_close, VotingError::ManualCloseDisabled);
+        let now = Clock::get()?.unix_timestamp;
+        require!(poll.phase(now) == Phase::Voting, VotingError::VotingEnded);
 
-        emit!(PollClosed {
-            poll:        ctx.accounts.poll.key(),
-            total_votes: ctx.accounts.poll.total_votes,
+        poll.voting_ends_at = now;
+        emit!(PhaseEndedEarly {
+            poll:  poll.key(),
+            phase: PHASE_VOTING,
+            at:    now,
         });
+        Ok(())
+    }
 
+    /// Reczne zakonczenie ujawniania (tylko organizator, tylko gdy manual_close).
+    /// Ustawia reveal_ends_at = teraz — glosowanie czeka juz tylko na finalize_poll.
+    pub fn end_reveal(ctx: Context<EndPhase>) -> Result<()> {
+        let poll = &mut ctx.accounts.poll;
+        require!(poll.manual_close, VotingError::ManualCloseDisabled);
+        let now = Clock::get()?.unix_timestamp;
+        match poll.phase(now) {
+            Phase::Reveal => {}
+            Phase::Voting => return err!(VotingError::VotingNotEnded),
+            Phase::Ended | Phase::Finalized => return err!(VotingError::RevealEnded),
+        }
+
+        poll.reveal_ends_at = now;
+        emit!(PhaseEndedEarly {
+            poll:  poll.key(),
+            phase: PHASE_REVEAL,
+            at:    now,
+        });
+        Ok(())
+    }
+
+    /// Finalizacja po reveal_ends_at — wywolac moze KAZDY (wynik da sie domknac nawet
+    /// gdy organizator zniknie), ale pieniadze zawsze trafiaja do organizatora.
+    ///
+    /// Konto Poll NIE jest usuwane, tylko zmniejszane do Poll::FINAL_LEN:
+    ///   - oficjalny wynik zostaje na lancuchu,
+    ///   - adres zostaje zajety, wiec poll_id nie da sie uzyc ponownie (inaczej ten sam
+    ///     vote_id + ten sam root pozwalalyby wrzucic stare dowody do nowego glosowania).
+    /// Organizator dostaje rent zwolnionego miejsca i cala reszte depozytu.
+    /// Commitmenty znikaja z konta, ale zostaja w historii transakcji/eventach.
+    pub fn finalize_poll(ctx: Context<FinalizePoll>) -> Result<()> {
+        let poll = &mut ctx.accounts.poll;
+        match poll.phase(Clock::get()?.unix_timestamp) {
+            Phase::Ended => {}
+            Phase::Finalized => return err!(VotingError::AlreadyFinalized),
+            Phase::Voting | Phase::Reveal => return err!(VotingError::RevealNotEnded),
+        }
+
+        let unrevealed = poll.total_votes - poll.votes_yes - poll.votes_no;
+        poll.vote_commitments = Vec::new();
+        poll.finalized = true;
+
+        // Zmniejszenie konta i zwrot wszystkiego ponad rent malego konta.
+        // Anchor zapisze stan (z pustym Vec = FINAL_LEN bajtow) przy wyjsciu z instrukcji.
+        let poll_info = poll.to_account_info();
+        poll_info.realloc(Poll::FINAL_LEN, false)?;
+        let keep     = Rent::get()?.minimum_balance(Poll::FINAL_LEN);
+        let returned = poll_info.lamports().saturating_sub(keep);
+        **poll_info.try_borrow_mut_lamports()? -= returned;
+        **ctx.accounts.authority.to_account_info().try_borrow_mut_lamports()? += returned;
+
+        emit!(PollFinalized {
+            poll:      poll.key(),
+            votes_yes: poll.votes_yes,
+            votes_no:  poll.votes_no,
+            unrevealed,
+            returned,
+        });
+        Ok(())
+    }
+
+    /// Zamyka konta nullifierow sfinalizowanego glosowania i oddaje ich rent
+    /// organizatorowi (to on je sfinansowal — z depozytu zwracanego platnikom).
+    /// Wywolac moze kazdy. Konta podaje sie w `remaining_accounts` (ok. 20 na transakcje).
+    ///
+    /// Bezpieczne, bo po finalizacji glosowanie nie przyjmie juz glosow, a konto Poll
+    /// (zmniejszone) trwale zajmuje adres — nullifiery nie sa juz potrzebne.
+    pub fn close_nullifiers<'info>(
+        ctx: Context<'_, '_, 'info, 'info, CloseNullifiers<'info>>,
+    ) -> Result<()> {
+        require!(ctx.accounts.poll.finalized, VotingError::NotFinalized);
+        let poll_key  = ctx.accounts.poll.key();
+        let authority = ctx.accounts.authority.to_account_info();
+
+        let mut closed   = 0u32;
+        let mut returned = 0u64;
+        for info in ctx.remaining_accounts.iter() {
+            // Musi byc kontem NullifierAccount tego programu (wlasciciel + dyskryminator)...
+            require!(info.owner == &crate::ID && info.is_writable, VotingError::InvalidNullifierAccount);
+            let acc = {
+                let data = info.try_borrow_data()?;
+                NullifierAccount::try_deserialize(&mut &data[..])
+                    .map_err(|_| error!(VotingError::InvalidNullifierAccount))?
+            };
+            // ...i to dokladnie nullifierem TEGO glosowania
+            let expected = Pubkey::create_program_address(
+                &[b"nullifier", poll_key.as_ref(), &acc.nullifier, &[acc.bump]],
+                &crate::ID,
+            )
+            .map_err(|_| error!(VotingError::InvalidNullifierAccount))?;
+            require_keys_eq!(expected, info.key(), VotingError::InvalidNullifierAccount);
+
+            // Zamkniecie jak `close = ...` w Anchorze: lamporty do organizatora,
+            // konto oddane System Programowi i wyzerowane.
+            let lamports = info.lamports();
+            **authority.try_borrow_mut_lamports()? += lamports;
+            **info.try_borrow_mut_lamports()? = 0;
+            info.assign(&system_program::ID);
+            info.realloc(0, false)?;
+
+            returned += lamports;
+            closed += 1;
+        }
+
+        emit!(NullifiersClosed {
+            poll: poll_key,
+            closed,
+            returned,
+        });
         Ok(())
     }
 }
+
+/// Kody faz w evencie PhaseEndedEarly
+pub const PHASE_VOTING: u8 = 0;
+pub const PHASE_REVEAL: u8 = 1;
 
 /// Przesuwa do `owed` lamportow z depozytu Poll do platnika, nigdy nie schodzac
 /// ponizej rentu Poll. Zwraca faktycznie zwrocona kwote (moze byc 0).
@@ -314,8 +464,9 @@ pub struct RevealVote<'info> {
     pub poll: Account<'info, Poll>,
 }
 
+/// end_voting / end_reveal — tylko organizator (seedy PDA licza sie z jego klucza).
 #[derive(Accounts)]
-pub struct ClosePoll<'info> {
+pub struct EndPhase<'info> {
     pub authority: Signer<'info>,
 
     #[account(
@@ -324,6 +475,40 @@ pub struct ClosePoll<'info> {
         bump  = poll.bump
     )]
     pub poll: Account<'info, Poll>,
+}
+
+/// finalize_poll — podpisuje ktokolwiek (`caller`), pieniadze ida do organizatora.
+#[derive(Accounts)]
+pub struct FinalizePoll<'info> {
+    pub caller: Signer<'info>,
+
+    #[account(
+        mut,
+        seeds = [b"poll", poll.authority.as_ref(), &poll.poll_id.to_le_bytes()],
+        bump  = poll.bump
+    )]
+    pub poll: Account<'info, Poll>,
+
+    /// CHECK: tylko odbiorca lamportow; adres wymuszony = poll.authority
+    #[account(mut, address = poll.authority)]
+    pub authority: UncheckedAccount<'info>,
+}
+
+/// close_nullifiers — podpisuje ktokolwiek, rent wraca do organizatora.
+/// Nullifiery przekazuje sie w remaining_accounts.
+#[derive(Accounts)]
+pub struct CloseNullifiers<'info> {
+    pub caller: Signer<'info>,
+
+    #[account(
+        seeds = [b"poll", poll.authority.as_ref(), &poll.poll_id.to_le_bytes()],
+        bump  = poll.bump
+    )]
+    pub poll: Account<'info, Poll>,
+
+    /// CHECK: tylko odbiorca lamportow; adres wymuszony = poll.authority
+    #[account(mut, address = poll.authority)]
+    pub authority: UncheckedAccount<'info>,
 }
 
 // ============================================================
@@ -337,6 +522,9 @@ pub struct PollInitialized {
     pub poll_id:     u64,
     pub merkle_root: [u8; 32],
     pub deposit:     u64,
+    pub voting_ends_at: i64,
+    pub reveal_ends_at: i64,
+    pub manual_close:   bool,
 }
 
 #[event]
@@ -358,8 +546,30 @@ pub struct VoteRevealed {
     pub refund:     u64,
 }
 
+/// Organizator recznie skrocil faze (tylko przy manual_close).
 #[event]
-pub struct PollClosed {
-    pub poll:        Pubkey,
-    pub total_votes: u64,
+pub struct PhaseEndedEarly {
+    pub poll:  Pubkey,
+    /// PHASE_VOTING albo PHASE_REVEAL
+    pub phase: u8,
+    pub at:    i64,
+}
+
+#[event]
+pub struct PollFinalized {
+    pub poll:       Pubkey,
+    pub votes_yes:  u64,
+    pub votes_no:   u64,
+    /// Glosy oddane, ale nigdy nieujawnione — nie licza sie do wyniku
+    pub unrevealed: u64,
+    /// Lamporty zwrocone organizatorowi (rent zwolnionego miejsca + reszta depozytu)
+    pub returned:   u64,
+}
+
+#[event]
+pub struct NullifiersClosed {
+    pub poll:     Pubkey,
+    pub closed:   u32,
+    /// Lamporty (rent) zwrocone organizatorowi
+    pub returned: u64,
 }
