@@ -10,6 +10,7 @@ import { MerkleTree, generateVoteProof, hexToBytes32, TREE_LEVELS, VoteProof } f
 import { getPoseidonHasher } from "../../scripts/poseidon";
 import { voteIdFromPoll } from "../../scripts/vote-id";
 import { pollAddress } from "../../scripts/poll-address";
+import { chainNow } from "../../scripts/poll-phase";
 import { createVoterIdentity, generatePrivKey, buildPathLocally, VoterIdentity } from "../../scripts/voter";
 
 export const NULLIFIER_ACCOUNT_LEN = 8 + 32 + 1; // = NullifierAccount::LEN
@@ -50,6 +51,9 @@ export interface OpenPoll {
   organizer: anchor.web3.Keypair;
   pollId: bigint;
   pollPda: anchor.web3.PublicKey;
+  votingEndsAt: number;
+  revealEndsAt: number;
+  manualClose: boolean;
   voters: VoterIdentity[];
   leaves: bigint[];
   root: bigint;
@@ -76,11 +80,25 @@ export async function openPoll(
   nVoters = 8,
   /** Ci sami wyborcy co w innym glosowaniu => identyczny merkle_root. */
   reuseVoters?: VoterIdentity[],
-  /** Domyslnie: nowy organizator i poll_id = 1. */
-  opts: { organizer?: anchor.web3.Keypair; pollId?: bigint } = {}
+  /**
+   * Domyslnie: nowy organizator, poll_id = 1, manual_close = true (testy koncza fazy
+   * od razu przez end_voting/end_reveal), terminy: 1h glosowania + 1h ujawniania.
+   */
+  opts: {
+    organizer?: anchor.web3.Keypair;
+    pollId?: bigint;
+    manualClose?: boolean;
+    votingSecs?: number;
+    revealSecs?: number;
+  } = {}
 ): Promise<OpenPoll> {
-  const organizer = opts.organizer ?? (await fundedKeypair(program.provider.connection));
+  const connection = program.provider.connection;
+  const organizer = opts.organizer ?? (await fundedKeypair(connection));
   const pollId = opts.pollId ?? BigInt(1);
+  const manualClose = opts.manualClose ?? true;
+  const now = await chainNow(connection);
+  const votingEndsAt = now + (opts.votingSecs ?? 3600);
+  const revealEndsAt = votingEndsAt + (opts.revealSecs ?? 3600);
   const hash = await getPoseidonHasher();
 
   const voters = reuseVoters ?? Array.from({ length: nVoters }, () => createVoterIdentity(hash));
@@ -91,7 +109,14 @@ export async function openPoll(
   const pollPda = pollAddress(program.programId, organizer.publicKey, pollId);
 
   await program.methods
-    .initializePoll(new anchor.BN(pollId.toString()), rootBytes, new anchor.BN(depositLamports))
+    .initializePoll(
+      new anchor.BN(pollId.toString()),
+      rootBytes,
+      new anchor.BN(depositLamports),
+      new anchor.BN(votingEndsAt),
+      new anchor.BN(revealEndsAt),
+      manualClose,
+    )
     .accounts({
       authority:     organizer.publicKey,
       poll:          pollPda,
@@ -100,7 +125,10 @@ export async function openPoll(
     .signers([organizer])
     .rpc();
 
-  return { program, organizer, pollId, pollPda, voters, leaves, root, rootBytes };
+  return {
+    program, organizer, pollId, pollPda, voters, leaves, root, rootBytes,
+    votingEndsAt, revealEndsAt, manualClose,
+  };
 }
 
 /** Wyborca nr `voterIndex` liczy sciezke z publicznej listy lisci i generuje dowod. */
@@ -152,12 +180,74 @@ export async function openPollAndProve(
   return proveVote(await openPoll(program, depositLamports), 3, 1);
 }
 
-export async function closePoll(program: Program<VotingZk>, f: { organizer: anchor.web3.Keypair; pollPda: anchor.web3.PublicKey }) {
+type PollRef = { organizer: anchor.web3.Keypair; pollPda: anchor.web3.PublicKey };
+
+/** Organizator recznie konczy glosowanie (wymaga manual_close). */
+export async function endVoting(program: Program<VotingZk>, f: PollRef) {
   await program.methods
-    .closePoll()
+    .endVoting()
     .accounts({ authority: f.organizer.publicKey, poll: f.pollPda } as any)
     .signers([f.organizer])
     .rpc();
+}
+
+/** Organizator recznie konczy ujawnianie (wymaga manual_close). */
+export async function endReveal(program: Program<VotingZk>, f: PollRef) {
+  await program.methods
+    .endReveal()
+    .accounts({ authority: f.organizer.publicKey, poll: f.pollPda } as any)
+    .signers([f.organizer])
+    .rpc();
+}
+
+/** Finalizacja — `caller` dowolny (domyslnie portfel providera), pieniadze ida do organizatora. */
+export async function finalizePoll(
+  program: Program<VotingZk>,
+  f: PollRef,
+  caller?: anchor.web3.Keypair
+) {
+  return program.methods
+    .finalizePoll()
+    .accounts({
+      caller:    caller?.publicKey ?? program.provider.publicKey!,
+      poll:      f.pollPda,
+      authority: f.organizer.publicKey,
+    } as any)
+    .signers(caller ? [caller] : [])
+    .rpc();
+}
+
+/** Zamyka podane nullifiery sfinalizowanego glosowania (rent do organizatora). */
+export async function closeNullifiers(
+  program: Program<VotingZk>,
+  f: PollRef,
+  nullifiers: anchor.web3.PublicKey[]
+) {
+  return program.methods
+    .closeNullifiers()
+    .accounts({
+      caller:    program.provider.publicKey!,
+      poll:      f.pollPda,
+      authority: f.organizer.publicKey,
+    } as any)
+    .remainingAccounts(nullifiers.map((pubkey) => ({ pubkey, isWritable: true, isSigner: false })))
+    .rpc();
+}
+
+/**
+ * Oczekuje bledu zawierajacego `code` (nazwa bledu Anchora albo fragment komunikatu).
+ * Pokazuje pelny tekst bledu z logami, gdy kod sie nie zgadza.
+ */
+export async function expectError(p: Promise<unknown>, code: string | RegExp) {
+  try {
+    await p;
+  } catch (err: any) {
+    const text = String(err?.message ?? err) + JSON.stringify(err?.logs ?? err?.transactionLogs ?? []);
+    const ok = typeof code === "string" ? text.includes(code) : code.test(text);
+    if (!ok) throw new Error(`Oczekiwano ${code}, a jest:\n${text}`);
+    return;
+  }
+  throw new Error(`Oczekiwano bledu ${code}, a operacja sie powiodla`);
 }
 
 /** snarkjs trzyma workery krzywej BN128 — bez tego mocha nie konczy procesu. */

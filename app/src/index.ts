@@ -1,29 +1,29 @@
 /**
  * app/src/index.ts
- * Demo CLI calego przeplywu glosowania na lokalnym walidatorze.
+ * Demo CLI calego przeplywu glosowania na lokalnym walidatorze (ok. 30 s).
  *
- * Demo symuluje TRZY role, ktore w prawdziwym systemie dzialaja na roznych maszynach:
+ * Role (w prawdziwym systemie na roznych maszynach):
  *
- *   WYBORCA (jego urzadzenie)          ORGANIZATOR                 RELAYER
- *   ─────────────────────────          ───────────                 ───────
- *   1. losuje priv_key (zostaje u niego)
- *   2. leaf = Poseidon(priv_key) ────▶ 3. zbiera TYLKO liscie,
- *                                         initialize_poll(root, depozyt)
- *   4. pobiera publiczna liste lisci ◀─
- *      i sam liczy swoja sciezke
- *   5. dowod ZK + PARAGON z saltem
- *      (zapisany przed wyslaniem)
- *   6. POST /relay ─────────────────────────────────────────────▶ cast_vote (placi relayer,
- *                                                                 zwrot z depozytu Poll)
- *                                      7. close_poll
- *   8. POST /reveal (salt z paragonu) ──────────────────────────▶ reveal_vote -> wynik
- *
- * Organizator nigdy nie widzi priv_key (nie policzy nullifierow), a portfel
- * wyborcy nie pojawia sie na lancuchu — ani przy glosie, ani przy ujawnieniu.
+ *   WYBORCY (ich urzadzenia)           ORGANIZATOR                    RELAYER
+ *   ────────────────────────           ───────────                    ───────
+ *   1. kazdy losuje priv_key,
+ *      leaf = Poseidon(priv_key) ────▶ 2. zbiera TYLKO liscie,
+ *                                         initialize_poll(root, depozyt, terminy)
+ *   3. dowod ZK + PARAGON z saltem
+ *      POST /relay ───────────────────────────────────────────────▶ cast_vote
+ *                                      4. koniec glosowania (recznie albo termin)
+ *   5. POST /reveal (salt z paragonu) ─────────────────────────────▶ reveal_vote
+ *                                      6. koniec ujawniania (recznie albo termin)
+ *   7. finalize_poll (moze kazdy) — wynik ostateczny, pieniadze wracaja do organizatora
+ *   8. close_nullifiers — sprzatanie, rent nullifierow wraca do organizatora
  *
  * Uruchomienie (lokalny walidator z wgranym programem, po `anchor build`):
  *   npm run demo
  * Zmienne srodowiskowe:
+ *   DEMO_MODE        manual (domyslnie) — organizator konczy fazy recznie (manual_close)
+ *                    time — fazy wygasaja same po DEMO_VOTING_SECS / DEMO_REVEAL_SECS
+ *   DEMO_VOTING_SECS dlugosc glosowania w trybie time (domyslnie 20)
+ *   DEMO_REVEAL_SECS dlugosc ujawniania w trybie time (domyslnie 15)
  *   CLUSTER          adres RPC (domyslnie http://127.0.0.1:8899)
  *   WALLET           portfel organizatora (domyslnie ~/.config/solana/id.json)
  *   POLL_ID          numer glosowania organizatora (domyslnie: biezacy czas w ms)
@@ -33,242 +33,210 @@
  */
 
 import * as anchor from "@coral-xyz/anchor";
-import { Connection, Keypair, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
-import * as fs from "fs";
+import { Connection, Keypair, PublicKey } from "@solana/web3.js";
 import * as os from "os";
 import * as path from "path";
-import type { VotingZk } from "../../target/types/voting_zk";
-import { MerkleTree, generateVoteProof, hexToBytes32, TREE_LEVELS } from "../../scripts/generate-proof";
+import { MerkleTree, hexToBytes32, TREE_LEVELS } from "../../scripts/generate-proof";
 import { getPoseidonHasher } from "../../scripts/poseidon";
-import { createVoterIdentity, generatePrivKey, buildPathLocally } from "../../scripts/voter";
+import { createVoterIdentity } from "../../scripts/voter";
 import {
   createReceipt, defaultReceiptDir, loadReceipt, saveReceipt, updateReceipt,
 } from "../../scripts/vote-receipt";
 import { relayReveal, relayVote } from "../../scripts/relayer-client";
-import { voteIdFromPoll } from "../../scripts/vote-id";
 import { pollAddress } from "../../scripts/poll-address";
-import { startRelayer, RunningRelayer } from "../../relayer/server";
+import {
+  PHASE_LABEL, chainNow, formatTs, pollPhase, waitForChainTime,
+} from "../../scripts/poll-phase";
+import {
+  CLUSTER, airdropIfNeeded, closeAllNullifiers, depositFor, hex, loadKeypair, nullifierAddress,
+  prepareVote, programFor, short, sol, terminateSnarkjs, useRelayer,
+} from "../../scripts/client";
 
-// ============================================================
-// Konfiguracja
-// ============================================================
-
-const CLUSTER     = process.env.CLUSTER || "http://127.0.0.1:8899";
 const WALLET_PATH = process.env.WALLET || path.join(os.homedir(), ".config", "solana", "id.json");
-const RECEIPT_DIR = defaultReceiptDir();
+const MODE = (process.env.DEMO_MODE ?? "manual") as "manual" | "time";
+const VOTING_SECS = Number(process.env.DEMO_VOTING_SECS ?? 20);
+const REVEAL_SECS = Number(process.env.DEMO_REVEAL_SECS ?? 15);
 
-/** Musi sie zgadzac z NullifierAccount::LEN i TX_FEE_REFUND w programie. */
-const NULLIFIER_ACCOUNT_LEN = 8 + 32 + 1;
-const TX_FEE_REFUND         = 5_000;
+/** Wyborcy demo: kto jak glosuje i czy ujawnia glos. */
+const VOTERS: { name: string; vote: 0 | 1 | null; reveals: boolean }[] = [
+  { name: "Alicja",  vote: 1,    reveals: true },
+  { name: "Bartek",  vote: 1,    reveals: true },
+  { name: "Celina",  vote: 0,    reveals: true },
+  { name: "Daniel",  vote: 1,    reveals: true },
+  { name: "Ewa",     vote: 0,    reveals: false }, // zapomina ujawnic — glos sie nie liczy
+  { name: "Filip",   vote: null, reveals: false }, // zarejestrowany, ale nie glosuje
+];
 
-// ============================================================
-// Pomocnicze funkcje
-// ============================================================
+const step = (n: number, title: string) => console.log(`\n--- Krok ${n}: ${title} ---`);
 
-function loadKeypair(filePath: string): Keypair {
-  const raw = JSON.parse(fs.readFileSync(filePath, "utf8"));
-  return Keypair.fromSecretKey(Uint8Array.from(raw));
-}
-
-async function airdropIfNeeded(connection: Connection, pubkey: PublicKey, minSol = 1) {
-  if ((await connection.getBalance(pubkey)) < minSol * LAMPORTS_PER_SOL) {
-    const sig = await connection.requestAirdrop(pubkey, 2 * LAMPORTS_PER_SOL);
-    await connection.confirmTransaction(sig, "confirmed");
+async function countdown(connection: Connection, until: number, label: string) {
+  let last = -1;
+  while (true) {
+    const left = until - (await chainNow(connection));
+    if (left <= 0) break;
+    if (left !== last && (left % 5 === 0 || left <= 3)) console.log(`  ${label}: zostalo ${left} s`);
+    last = left;
+    await new Promise((r) => setTimeout(r, 500));
   }
 }
-
-async function fundedKeypair(connection: Connection, sol = 2): Promise<Keypair> {
-  const kp = Keypair.generate();
-  const sig = await connection.requestAirdrop(kp.publicKey, sol * LAMPORTS_PER_SOL);
-  await connection.confirmTransaction(sig, "confirmed");
-  return kp;
-}
-
-function bytesToBigInt(bytes: number[]): bigint {
-  return BigInt("0x" + Buffer.from(bytes).toString("hex"));
-}
-
-const short = (s: string) => s.slice(0, 16) + "...";
-
-// ============================================================
-// Glowny przeplyw
-// ============================================================
 
 async function main() {
   console.log("==========================================");
   console.log(" Solana ZK Voting — Demo CLI");
-  console.log("==========================================\n");
+  console.log("==========================================");
 
   const connection = new Connection(CLUSTER, "confirmed");
-  console.log(`Klaster: ${CLUSTER}`);
 
-  const idlPath = path.join(__dirname, "../../target/idl/voting_zk.json");
-  if (!fs.existsSync(idlPath)) {
-    throw new Error("Brak IDL. Uruchom najpierw: anchor build");
-  }
-  const idl = JSON.parse(fs.readFileSync(idlPath, "utf8")) as VotingZk;
-  console.log(`Program: ${idl.address}\n`);
-
-  // Organizator: STALY portfel. Kazde uruchomienie to nowe glosowanie tego samego
-  // organizatora — rozni je poll_id (Poll PDA = [b"poll", authority, poll_id]).
+  // Organizator: STALY portfel; kazde uruchomienie to nowe glosowanie (inny poll_id)
   const organizer = loadKeypair(WALLET_PATH);
-  await airdropIfNeeded(connection, organizer.publicKey);
+  await airdropIfNeeded(connection, organizer.publicKey, 2);
+  const program = programFor(connection, organizer);
   const pollId = BigInt(process.env.POLL_ID ?? Date.now());
-  console.log(`Organizator: ${organizer.publicKey.toBase58()} (glosowanie nr ${pollId})`);
-  const provider = new anchor.AnchorProvider(
-    connection,
-    new anchor.Wallet(organizer),
-    { commitment: "confirmed" }
-  );
-  anchor.setProvider(provider);
-  // Anchor 0.30: adres programu pochodzi z IDL (pole `address`)
-  const program = new anchor.Program<VotingZk>(idl, provider);
 
-  // Relayer: zewnetrzny (RELAYER_URL) albo wlasny, w tym procesie
-  let ownRelayer: RunningRelayer | null = null;
-  let relayerUrl = process.env.RELAYER_URL;
-  if (!relayerUrl) {
-    ownRelayer = await startRelayer({
-      connection,
-      keypair: await fundedKeypair(connection),
-      programId: program.programId,
-    });
-    relayerUrl = ownRelayer.url;
-    console.log(`Relayer (w tym procesie): ${ownRelayer.publicKey.toBase58()} @ ${relayerUrl}\n`);
-  } else {
-    console.log(`Relayer: ${relayerUrl}\n`);
-  }
-
-  // Poseidon — ta sama funkcja co w obwodzie, wspolna dla wszystkich rol
+  const relayer = await useRelayer(connection, program.programId, Keypair.generate());
   const hash = await getPoseidonHasher();
+
+  console.log(`Klaster:     ${CLUSTER}`);
+  console.log(`Program:     ${program.programId.toBase58()}`);
+  console.log(`Organizator: ${organizer.publicKey.toBase58()}`);
+  console.log(`Relayer:     ${relayer.label}`);
+  console.log(`Tryb:        ${MODE === "manual"
+    ? "manual — organizator konczy fazy recznie (manual_close)"
+    : `time — glosowanie ${VOTING_SECS} s, ujawnianie ${REVEAL_SECS} s`}`);
+
+  const orgStart = await connection.getBalance(organizer.publicKey);
 
   try {
     // ==========================================================
-    // ROLA: WYBORCA — rejestracja (na urzadzeniu wyborcy)
-    // ==========================================================
-    console.log("--- Krok 1: Wyborca tworzy tozsamosc lokalnie ---");
-    const me = createVoterIdentity(hash);
-    // me.privKey zostaje TUTAJ. Do organizatora idzie wylacznie me.leaf.
-    console.log(`Lisc wyslany do organizatora: 0x${short(me.leaf.toString(16))}`);
-
-    // Pozostali wyborcy robia to samo u siebie. Symulacja: bierzemy tylko ich liscie,
-    // ich klucze prywatne nie sa nigdzie zapisywane.
-    const otherLeaves = Array.from({ length: 9 }, () => createVoterIdentity(hash).leaf);
+    step(1, "Wyborcy tworza tozsamosci lokalnie, organizator dostaje tylko liscie");
+    const identities = VOTERS.map(() => createVoterIdentity(hash));
+    VOTERS.forEach((v, i) =>
+      console.log(`  ${v.name.padEnd(7)} lisc: 0x${short(identities[i].leaf.toString(16))}  (priv_key zostaje u wyborcy)`)
+    );
+    const leaves = identities.map((id) => id.leaf); // jedyne dane organizatora, publiczne
 
     // ==========================================================
-    // ROLA: ORGANIZATOR — zbiera liscie, buduje drzewo, otwiera glosowanie z depozytem
-    // ==========================================================
-    console.log("\n--- Krok 2: Organizator buduje drzewo z samych lisci ---");
-    const registeredLeaves: bigint[] = [me.leaf, ...otherLeaves]; // jedyne dane organizatora
-    const root = MerkleTree.fromLeaves(TREE_LEVELS, hash, registeredLeaves).getRoot();
-    const merkleRootBytes = Array.from(hexToBytes32(root));
-    console.log(`Zarejestrowanych lisci: ${registeredLeaves.length}`);
-    console.log(`Merkle root: 0x${short(root.toString(16))}`);
-
-    console.log("\n--- Krok 3: Inicjalizacja glosowania z depozytem na koszty relayera ---");
-    // Kazdy wyborca = cast_vote (rent nullifiera + oplata) + reveal_vote (oplata)
-    const nullifierRent = await connection.getMinimumBalanceForRentExemption(NULLIFIER_ACCOUNT_LEN);
-    const deposit = registeredLeaves.length * (nullifierRent + 2 * TX_FEE_REFUND);
+    step(2, "Organizator buduje drzewo i otwiera glosowanie z depozytem i terminami");
+    const root = MerkleTree.fromLeaves(TREE_LEVELS, hash, leaves).getRoot();
+    const deposit = await depositFor(connection, VOTERS.length);
+    const now = await chainNow(connection);
+    // W trybie manual terminy sa odlegle — fazy konczy organizator (flaga jest publiczna)
+    const votingEndsAt = now + (MODE === "time" ? VOTING_SECS : 3600);
+    const revealEndsAt = votingEndsAt + (MODE === "time" ? REVEAL_SECS : 3600);
 
     const pollPda = pollAddress(program.programId, organizer.publicKey, pollId);
-    const initSig = await program.methods
-      .initializePoll(new anchor.BN(pollId.toString()), merkleRootBytes, new anchor.BN(deposit))
+    await program.methods
+      .initializePoll(
+        new anchor.BN(pollId.toString()),
+        Array.from(hexToBytes32(root)),
+        new anchor.BN(deposit),
+        new anchor.BN(votingEndsAt),
+        new anchor.BN(revealEndsAt),
+        true, // manual_close — w trybie time po prostu z niego nie korzystamy
+      )
       .accounts({ authority: organizer.publicKey, poll: pollPda } as any)
       .rpc();
-    console.log(`Poll: ${pollPda.toBase58()}`);
-    console.log(`Depozyt: ${deposit / LAMPORTS_PER_SOL} SOL`);
-    console.log(`Transakcja: ${initSig}`);
-
-    // Organizator publikuje liste lisci (sa jawne — to hashe, nie klucze).
-    // W demo przekazujemy ja w pamieci; w produkcji: plik/IPFS/event on-chain.
-    const publishedLeaves = [...registeredLeaves];
+    console.log(`  Glosowanie nr ${pollId}: ${pollPda.toBase58()}`);
+    console.log(`  Zarejestrowanych: ${leaves.length}, depozyt: ${sol(deposit)}`);
+    console.log(`  Koniec glosowania:  ${formatTs(votingEndsAt)}`);
+    console.log(`  Koniec ujawniania:  ${formatTs(revealEndsAt)}`);
+    console.log(`  manual_close: tak (widoczne na lancuchu dla kazdego wyborcy)`);
 
     // ==========================================================
-    // ROLA: WYBORCA — glosowanie przez relayera
-    // ==========================================================
-    console.log("\n--- Krok 4: Wyborca odbudowuje drzewo i generuje ZK proof ---");
+    step(3, "Wyborcy glosuja przez relayera (paragon z saltem zapisany PRZED wyslaniem)");
+    const onChain = await program.account.poll.fetch(pollPda);
+    const onChainRoot = BigInt("0x" + hex(onChain.merkleRoot as number[]));
+    // Kazdy wyborca ma wlasne urzadzenie => wlasny katalog paragonow
+    const receiptDir = (name: string) =>
+      path.join(defaultReceiptDir(), `demo-${pollId}`, name.toLowerCase());
+    const nullifiers: PublicKey[] = [];
 
-    // Root bierzemy z lancucha, nie od organizatora — to on jest zrodlem prawdy
-    const pollOnChain = await program.account.poll.fetch(pollPda);
-    const onChainRoot = bytesToBigInt(pollOnChain.merkleRoot as number[]);
-
-    const { path: merklePath, indices: merkleIndices } =
-      buildPathLocally(me, publishedLeaves, TREE_LEVELS, hash, onChainRoot);
-
-    const vote = 1 as const;
-    const salt = generatePrivKey();
-    // vote_id wiaze dowod z TYM glosowaniem (= vk::vote_id_from_poll w programie)
-    const voteId = voteIdFromPoll(pollPda);
-
-    const proof = await generateVoteProof({
-      priv_key:       me.privKey.toString(),
-      vote:           "1",
-      salt:           salt.toString(),
-      merkle_path:    merklePath.map((p) => p.toString()),
-      merkle_indices: merkleIndices.map((i) => i.toString()),
-      merkle_root:    onChainRoot.toString(),
-      vote_id:        voteId.toString(),
-    });
-
-    console.log("\n--- Krok 5: Paragon z saltem zapisany PRZED wyslaniem glosu ---");
-    // Bez saltu glosu nie da sie ujawnic — jesli zapis sie nie uda, nie wysylamy glosu
-    const receiptFile = saveReceipt(createReceipt(pollPda.toBase58(), vote, salt, proof), RECEIPT_DIR);
-    console.log(`Paragon: ${receiptFile} (uprawnienia 0600, zawiera salt — chron go)`);
-
-    console.log("\n--- Krok 6: Glos wysylany przez relayera ---");
-    // Wyborca nie podpisuje niczego swoim portfelem — na lancuchu widac tylko relayera
-    const voteSig = await relayVote(relayerUrl, pollPda, proof);
-    updateReceipt(pollPda.toBase58(), { castSignature: voteSig }, RECEIPT_DIR);
-    console.log(`Glos oddany! Transakcja: ${voteSig}`);
-    console.log(`Nullifier:  0x${short(Buffer.from(proof.nullifier).toString("hex"))}`);
-    console.log(`Commitment: 0x${short(Buffer.from(proof.voteCommitment).toString("hex"))}`);
-
-    const afterVote = await program.account.poll.fetch(pollPda);
-    console.log(`total_votes: ${afterVote.totalVotes.toString()}`);
+    for (const [i, v] of VOTERS.entries()) {
+      if (v.vote === null) {
+        console.log(`  ${v.name.padEnd(7)} nie glosuje`);
+        continue;
+      }
+      const { proof, salt } = await prepareVote({
+        hash, identity: identities[i], leaves, pollPda, onChainRoot, vote: v.vote,
+      });
+      saveReceipt(createReceipt(pollPda.toBase58(), v.vote, salt, proof, revealEndsAt), receiptDir(v.name));
+      const sig = await relayVote(relayer.url, pollPda, proof);
+      updateReceipt(pollPda.toBase58(), { castSignature: sig }, receiptDir(v.name));
+      nullifiers.push(nullifierAddress(program.programId, pollPda, proof.nullifier));
+      console.log(`  ${v.name.padEnd(7)} zaglosowal(a) — na lancuchu tylko commitment 0x${short(hex(proof.voteCommitment))}`);
+    }
+    console.log(`  Oddane glosy: ${(await program.account.poll.fetch(pollPda)).totalVotes.toString()} (tresc nieznana do ujawnienia)`);
 
     // ==========================================================
-    // ROLA: ORGANIZATOR — zamkniecie
+    step(4, "Koniec glosowania");
+    if (MODE === "manual") {
+      await program.methods.endVoting().accounts({ authority: organizer.publicKey, poll: pollPda } as any).rpc();
+      console.log("  Organizator zakonczyl glosowanie recznie (end_voting).");
+    } else {
+      await countdown(connection, votingEndsAt, "glosowanie");
+      console.log("  Termin glosowania minal — program sam przestal przyjmowac glosy.");
+    }
+
     // ==========================================================
-    console.log("\n--- Krok 7: Organizator zamyka glosowanie ---");
-    const closeSig = await program.methods
-      .closePoll()
-      .accounts({ authority: organizer.publicKey, poll: pollPda } as any)
+    step(5, "Wyborcy ujawniaja glosy z paragonow, przez relayera");
+    if (MODE === "manual") await waitForChainTime(connection, (await program.account.poll.fetch(pollPda)).votingEndsAt.toNumber());
+    for (const v of VOTERS) {
+      if (v.vote === null) continue;
+      if (!v.reveals) {
+        console.log(`  ${v.name.padEnd(7)} nie ujawnia glosu (zapomnial(a)) — ten glos sie nie policzy`);
+        continue;
+      }
+      const receipt = loadReceipt(pollPda.toBase58(), receiptDir(v.name))!;
+      const sig = await relayReveal(relayer.url, receipt);
+      updateReceipt(pollPda.toBase58(), { revealSignature: sig }, receiptDir(v.name));
+      console.log(`  ${v.name.padEnd(7)} ujawnil(a): ${receipt.vote === 1 ? "ZA" : "PRZECIW"}`);
+    }
+
+    // ==========================================================
+    step(6, "Koniec ujawniania");
+    if (MODE === "manual") {
+      await program.methods.endReveal().accounts({ authority: organizer.publicKey, poll: pollPda } as any).rpc();
+      console.log("  Organizator zakonczyl ujawnianie recznie (end_reveal).");
+    } else {
+      await countdown(connection, revealEndsAt, "ujawnianie");
+      console.log("  Termin ujawniania minal.");
+    }
+    await waitForChainTime(connection, (await program.account.poll.fetch(pollPda)).revealEndsAt.toNumber());
+
+    // ==========================================================
+    step(7, "Finalizacja — wynik ostateczny, pieniadze wracaja do organizatora");
+    const pollBefore = await connection.getBalance(pollPda);
+    await program.methods
+      .finalizePoll()
+      .accounts({ caller: organizer.publicKey, poll: pollPda, authority: organizer.publicKey } as any)
       .rpc();
-    console.log(`Glosowanie zamkniete. Transakcja: ${closeSig}`);
+    const pollAfter = await connection.getBalance(pollPda);
+    const info = await connection.getAccountInfo(pollPda);
+    console.log(`  Zwrocone organizatorowi: ${sol(pollBefore - pollAfter)} (rent + reszta depozytu)`);
+    console.log(`  Konto Poll zostaje jako trwaly zapis wyniku: ${info!.data.length} B, ${sol(pollAfter)} rentu`);
 
     // ==========================================================
-    // ROLA: WYBORCA — ujawnienie glosu z paragonu, przez relayera
+    step(8, "Sprzatanie: zamkniecie kont nullifierow");
+    const fromNullifiers = await closeAllNullifiers(program, pollPda, organizer.publicKey, nullifiers);
+    console.log(`  Zamknieto ${nullifiers.length} kont, zwrocono: ${sol(fromNullifiers)}`);
+
     // ==========================================================
-    console.log("\n--- Krok 8: Wyborca ujawnia glos (salt z paragonu) przez relayera ---");
-    const receipt = loadReceipt(pollPda.toBase58(), RECEIPT_DIR);
-    if (!receipt) throw new Error("Brak paragonu — glosu nie da sie ujawnic");
-    const revealSig = await relayReveal(relayerUrl, receipt);
-    updateReceipt(pollPda.toBase58(), { revealSignature: revealSig }, RECEIPT_DIR);
-    console.log(`Glos ujawniony. Transakcja: ${revealSig}`);
-
-    // Wynik
-    console.log("\n--- Wynik ---");
-    const pollFinal = await program.account.poll.fetch(pollPda);
-    console.log(`  oddane glosy:     ${pollFinal.totalVotes.toString()}`);
-    console.log(`  za (ujawnione):   ${pollFinal.votesYes.toString()}`);
-    console.log(`  przeciw:          ${pollFinal.votesNo.toString()}`);
-    console.log(`  nieujawnione:     ${
-      pollFinal.totalVotes.toNumber() - pollFinal.votesYes.toNumber() - pollFinal.votesNo.toNumber()
-    }`);
-    console.log(`  pozostaly depozyt: ${
-      ((await connection.getBalance(pollPda)) -
-        (await connection.getMinimumBalanceForRentExemption(
-          (await connection.getAccountInfo(pollPda))!.data.length))) / LAMPORTS_PER_SOL
-    } SOL`);
-
+    const p = await program.account.poll.fetch(pollPda);
+    const unrevealed = p.totalVotes.toNumber() - p.votesYes.toNumber() - p.votesNo.toNumber();
+    const orgEnd = await connection.getBalance(organizer.publicKey);
     console.log("\n==========================================");
-    console.log(" Demo zakonczone pomyslnie.");
+    console.log(" WYNIK (zapisany na lancuchu na stale)");
     console.log("==========================================");
+    console.log(`  Faza:          ${PHASE_LABEL[pollPhase(p, await chainNow(connection))]}`);
+    console.log(`  Zarejestrowani: ${leaves.length}, oddane glosy: ${p.totalVotes.toString()}`);
+    console.log(`  ZA:            ${p.votesYes.toString()}`);
+    console.log(`  PRZECIW:       ${p.votesNo.toString()}`);
+    console.log(`  Nieujawnione:  ${unrevealed} (nie licza sie)`);
+    console.log(`\n  Koszt glosowania dla organizatora: ${sol(orgStart - orgEnd)}`);
+    console.log(`  (depozyt ${sol(deposit)} pokryl koszty relayera; wiekszosc wrocila po finalizacji)`);
   } finally {
-    await ownRelayer?.close();
-    // snarkjs trzyma workery krzywej BN128 — bez tego proces sie nie zakonczy
-    const curve = (globalThis as any).curve_bn128;
-    if (curve) await curve.terminate();
+    await relayer.close();
+    await terminateSnarkjs();
   }
 }
 

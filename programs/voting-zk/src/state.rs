@@ -4,7 +4,7 @@ use anchor_lang::prelude::*;
 /// PDA: seeds = [b"poll", authority.pubkey, poll_id.to_le_bytes()]
 #[account]
 pub struct Poll {
-    /// Organizator — jedyna osoba ktora moze zamknac Poll
+    /// Organizator — zaklada glosowanie i dostaje zwrot pieniedzy po finalizacji
     pub authority: Pubkey,
     /// Numer glosowania w obrebie organizatora (czesc seedow PDA)
     pub poll_id: u64,
@@ -22,8 +22,15 @@ pub struct Poll {
     /// MAX_VOTES <= 64, wiec cala mapa miesci sie w jednym u64 — bez osobnego
     /// konta (i rentu) na kazde ujawnienie.
     pub revealed: u64,
-    /// Czy glosowanie jest otwarte
-    pub is_open: bool,
+    /// Koniec glosowania (unix, s). Do tej chwili przyjmowane sa glosy.
+    pub voting_ends_at: i64,
+    /// Koniec ujawniania (unix, s). Od voting_ends_at do tej chwili mozna ujawniac glosy.
+    pub reveal_ends_at: i64,
+    /// Czy organizator moze recznie skracac fazy (end_voting / end_reveal).
+    /// Publiczne — kazdy wyborca widzi, ze glosowanie mozna zakonczyc wczesniej.
+    pub manual_close: bool,
+    /// Po finalize_poll: wynik ostateczny, konto zmniejszone, pieniadze zwrocone
+    pub finalized: bool,
     /// Bump seed PDA
     pub bump: u8,
 }
@@ -42,9 +49,47 @@ impl Poll {
         + 8                            // votes_yes: u64
         + 8                            // votes_no: u64
         + 8                            // revealed: u64 (maska bitowa)
-        + 1                            // is_open: bool
+        + 8                            // voting_ends_at: i64
+        + 8                            // reveal_ends_at: i64
+        + 1                            // manual_close: bool
+        + 1                            // finalized: bool
         + 1;                           // bump: u8
-        // Przy MAX_VOTES = 64: 8 + 32 + 8 + 32 + 4 + 2048 + 8 + 8 + 8 + 8 + 1 + 1 = 2166 B
+        // Przy MAX_VOTES = 64: 8 + 32 + 8 + 32 + 4 + 2048 + 8*6 + 1 + 1 + 1 = 2183 B
+
+    /// Rozmiar po finalizacji: bez commitmentow (pusty Vec). Zostaja organizator,
+    /// poll_id, root, terminy i wynik — oficjalny rezultat zostaje na lancuchu,
+    /// a adres pozostaje zajety (poll_id nie da sie uzyc ponownie).
+    pub const FINAL_LEN: usize = Self::LEN - 32 * Self::MAX_VOTES;
+
+    /// Minimalne okno ujawniania deklarowane przy zakladaniu glosowania — organizator
+    /// nie moze dac wyborcom kilku sekund na ujawnienie. Wyjatek: glosowanie z
+    /// `manual_close`, gdzie organizator moze jawnie skrocic fazy (end_reveal).
+    pub const MIN_REVEAL_WINDOW_SECS: i64 = 3600;
+
+    /// Faza wynikajaca z czasu (i flagi finalized).
+    pub fn phase(&self, now: i64) -> Phase {
+        if self.finalized {
+            Phase::Finalized
+        } else if now < self.voting_ends_at {
+            Phase::Voting
+        } else if now < self.reveal_ends_at {
+            Phase::Reveal
+        } else {
+            Phase::Ended
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Phase {
+    /// now < voting_ends_at — przyjmowane sa glosy
+    Voting,
+    /// voting_ends_at <= now < reveal_ends_at — ujawnianie glosow
+    Reveal,
+    /// now >= reveal_ends_at — wynik czeka na finalize_poll
+    Ended,
+    /// po finalize_poll
+    Finalized,
 }
 
 // Maska `revealed` ma 64 bity — wiecej glosow wymagaloby mapy bitow w Vec<u8>.

@@ -36,6 +36,8 @@ export interface VoteReceipt {
   castSignature?: string;
   /** Sygnatura reveal_vote — pusta, dopoki glos nie zostanie ujawniony. */
   revealSignature?: string;
+  /** Termin ujawnienia (unix, s) — po nim glosu nie da sie juz policzyc. */
+  revealEndsAt?: number;
   createdAt: string;
 }
 
@@ -52,7 +54,13 @@ function receiptPath(dir: string, poll: string): string {
 }
 
 /** Buduje paragon z danych, ktore wyborca ma tuz po wygenerowaniu dowodu. */
-export function createReceipt(poll: string, vote: 0 | 1, salt: bigint, proof: VoteProof): VoteReceipt {
+export function createReceipt(
+  poll: string,
+  vote: 0 | 1,
+  salt: bigint,
+  proof: VoteProof,
+  revealEndsAt?: number
+): VoteReceipt {
   return {
     version:        RECEIPT_VERSION,
     poll,
@@ -60,6 +68,7 @@ export function createReceipt(poll: string, vote: 0 | 1, salt: bigint, proof: Vo
     salt:           Buffer.from(hexToBytes32(salt)).toString("hex"),
     voteCommitment: Buffer.from(proof.voteCommitment).toString("hex"),
     nullifier:      Buffer.from(proof.nullifier).toString("hex"),
+    revealEndsAt,
     createdAt:      new Date().toISOString(),
   };
 }
@@ -94,6 +103,18 @@ export function loadReceipt(poll: string, dir = defaultReceiptDir()): VoteReceip
     throw new Error(`Uszkodzony albo nieobslugiwany paragon: ${file}`);
   }
   return receipt;
+}
+
+/**
+ * Przypomnienie dla wyborcy: czy paragon wymaga jeszcze ujawnienia i ile zostalo czasu.
+ * Zwraca null, gdy glos jest juz ujawniony albo paragon nie zna terminu.
+ */
+export function revealReminder(receipt: VoteReceipt, nowSec: number): string | null {
+  if (receipt.revealSignature || receipt.revealEndsAt === undefined) return null;
+  const left = receipt.revealEndsAt - nowSec;
+  if (left <= 0) return "Termin ujawnienia minal — ten glos nie zostanie policzony.";
+  const h = Math.floor(left / 3600), m = Math.floor((left % 3600) / 60);
+  return `Pamietaj o ujawnieniu glosu: zostalo ${h > 0 ? `${h}h ` : ""}${m}m.`;
 }
 
 /** Dopisuje sygnature (cast/reveal) do istniejacego paragonu. */
