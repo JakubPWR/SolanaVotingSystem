@@ -11,3 +11,9 @@ circuits/build/*_0001.zkey
 
 # Reczne glosowanie (npm run poll): klucze prywatne wyborcow, organizatora i relayera
 manual/
+
+# Dane aplikacji web (baza SQLite, sekret serwera) i srodowisko dev
+.data/
+.dev/
+web/node_modules/
+web/dist/

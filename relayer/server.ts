@@ -59,6 +59,10 @@ export interface RelayerOptions {
   port?: number;
   /** Maksymalne losowe opoznienie przed wyslaniem (ms) — utrudnia korelacje czasowa. */
   maxDelayMs?: number;
+  /** Origin dopuszczony przez CORS (domyslnie "*"; relayer nie uzywa ciasteczek). */
+  allowOrigin?: string;
+  /** Adres nasluchu (domyslnie 127.0.0.1). */
+  host?: string;
 }
 
 export interface RunningRelayer {
@@ -255,6 +259,15 @@ export async function startRelayer(opts: RelayerOptions): Promise<RunningRelayer
   }
 
   const server = http.createServer(async (req, res) => {
+    // CORS: przegladarka wyborcy wysyla glos z innego originu (aplikacja web/).
+    // Celowo BEZ ciasteczek/credentials — relayer nie ma wiedziec, kto jest zalogowany.
+    res.setHeader("Access-Control-Allow-Origin", opts.allowOrigin ?? "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+    if (req.method === "OPTIONS") {
+      res.writeHead(204);
+      return res.end();
+    }
     try {
       if (req.method === "GET" && req.url === "/health") {
         return send(res, 200, { relayer: keypair.publicKey.toBase58() });
@@ -275,7 +288,7 @@ export async function startRelayer(opts: RelayerOptions): Promise<RunningRelayer
     }
   });
 
-  await new Promise<void>((resolve) => server.listen(opts.port ?? 0, "127.0.0.1", resolve));
+  await new Promise<void>((resolve) => server.listen(opts.port ?? 0, opts.host ?? "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
 
   return {
@@ -306,6 +319,7 @@ if (require.main === module) {
     keypair,
     port: Number(process.env.PORT || 8787),
     maxDelayMs: Number(process.env.RELAY_DELAY_MS || 0),
+    allowOrigin: process.env.RELAYER_ALLOW_ORIGIN,
   })
     .then((r) => console.log(`Relayer ${r.publicKey.toBase58()} nasluchuje na ${r.url}`))
     .catch((e) => {
