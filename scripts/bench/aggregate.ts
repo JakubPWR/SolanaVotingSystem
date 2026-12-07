@@ -18,11 +18,11 @@ import * as path from "path";
 const ROOT = path.join(__dirname, "..", "..");
 const RESULTS = path.join(ROOT, "bench", "results");
 const METRICS = [
-  "witnessMs", "proveMs", "verifyMs", "totalMs", "curveInitMs", "maxRssMB",
+  "witnessMs", "proveMs", "verifyMs", "totalMs", "curveInitMs", "maxRssMB", "setupMs",
   // on-chain (onchain-bench.ts)
   "cuTx", "cuVerify", "cuVkX", "cuPrep", "cuPairing", "cuHandler", "cuHandlerOutsideVerify", "txBytes", "feeLamports",
 ] as const;
-const OFFCHAIN = ["witnessMs", "proveMs", "verifyMs", "totalMs", "maxRssMB"];
+const OFFCHAIN = ["witnessMs", "proveMs", "verifyMs", "totalMs", "maxRssMB", "setupMs"];
 const ONCHAIN = ["cuTx", "cuVerify", "cuVkX", "cuPairing", "cuPrep", "cuHandlerOutsideVerify", "txBytes"];
 
 /** Kwantyl z interpolacja liniowa (metoda 7, jak domyslnie w R i Excelu PERCENTILE.INC). */
@@ -98,16 +98,16 @@ function main() {
     const cols = onchain ? ONCHAIN : OFFCHAIN;
     const f = (m: string) => (medians[m] === undefined ? "-" : medians[m].toFixed(onchain ? 0 : 1)).padStart(onchain ? 9 : 8);
     tables[onchain ? "on" : "off"].push(
-      `${key.curve.padEnd(8)} ${key.mode.padEnd(7)} ${key.threads.padEnd(6)} ${String(rows.length).padStart(4)}` +
+      `${key.curve.padEnd(8)} ${key.mode.padEnd(9)} ${key.threads.padEnd(6)} ${String(rows.length).padStart(4)}` +
         cols.map(f).join("") + `   ${key.label}`
     );
   }
   if (tables.off.length) {
-    console.log("krzywa   tryb    watki    n witness   prove  verify   total  maxRSS[MB]   (mediany, ms)");
+    console.log("krzywa   tryb      watki    n witness   prove  verify   total  maxRSS[MB]   setup   (mediany, ms)");
     tables.off.forEach((l) => console.log(l));
   }
   if (tables.on.length) {
-    console.log("\nkrzywa   tryb    watki    n    CU tx   weryf.     vk_x parowanie   bufory  reszta     tx[B]   (mediany, CU)");
+    console.log("\nkrzywa   tryb      watki    n    CU tx   weryf.     vk_x parowanie   bufory  reszta     tx[B]   (mediany, CU)");
     tables.on.forEach((l) => console.log(l));
   }
 

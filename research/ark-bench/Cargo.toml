@@ -1,0 +1,30 @@
+[package]
+name = "ark-bench"
+version = "0.1.0"
+edition = "2021"
+description = "Krok 4a czesci badawczej: Groth16 w arkworks dla BN254, BLS12-381 i BLS12-377 na obwodzie vote.circom"
+publish = false
+
+# Osobny workspace: zaleznosci arkworks nie trafiaja do Cargo.lock programu Solany
+# (stary cargo build-sbf 1.18 nie musi ich parsowac).
+[workspace]
+
+[dependencies]
+ark-ff = { version = "0.4", features = ["parallel"] }
+ark-ec = { version = "0.4", features = ["parallel"] }
+ark-std = { version = "0.4", features = ["std", "parallel"] }
+ark-relations = "0.4"
+ark-snark = "0.4"
+ark-serialize = "0.4"
+ark-groth16 = { version = "0.4", features = ["parallel"] }
+ark-bn254 = "0.4"
+ark-bls12-381 = "0.4"
+ark-bls12-377 = "0.4"
+rayon = "1"
+serde_json = "1"
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

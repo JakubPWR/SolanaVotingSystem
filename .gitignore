@@ -22,3 +22,5 @@ web/dist/
 circuits/build-*/*.ptau
 circuits/build-*/*_0000.zkey
 circuits/build-*/*_0001.zkey
+circuits/build*/bench.wtns
+research/ark-bench/target/

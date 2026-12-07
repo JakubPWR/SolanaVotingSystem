@@ -120,7 +120,7 @@ async function proveOnce(v: CurveVariant, input: CircuitInput, vkey: unknown, si
 /** Czas zbudowania krzywej (moduly WASM ffjavascript i, w trybie multi, workery). */
 async function timeCurveInit(v: CurveVariant, singleThread: boolean): Promise<number> {
   const t0 = performance.now();
-  const curve = await snarkjs.curves.getCurveFromName(v.snarkjsCurve, { singleThread });
+  const curve = await snarkjs.curves.getCurveFromName(v.snarkjsCurve!, { singleThread });
   const t = performance.now() - t0;
   // W trybie single krzywa nie jest buforowana, wiec od razu ja zwalniamy
   if (singleThread) await curve.terminate();
@@ -248,6 +248,9 @@ async function main() {
   if (args.child) return childRun(args);
 
   const v = getVariant(args.curve);
+  if (!v.snarkjsCurve) {
+    throw new Error(`snarkjs nie obsluguje ${v.label}. Uzyj: npm run bench:export-witness -- --curve ${v.id} i npm run bench:ark -- --curve ${v.id}`);
+  }
   for (const f of [v.wasm, v.zkey, v.vkey, v.r1cs]) {
     if (!fs.existsSync(f)) throw new Error(`Brak pliku ${f}. Uruchom najpierw setup: bash circuits/setup-circuit.sh (bn254) albo bash circuits/setup-variant.sh ${v.id}`);
   }

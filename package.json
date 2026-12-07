@@ -22,6 +22,8 @@
     "build:bench-bn254": "cargo build-sbf --manifest-path programs/voting-zk/Cargo.toml --features bench-cu --sbf-out-dir target/deploy-bench/bn254",
     "build:bench-bls12381": "cargo build-sbf --manifest-path programs/voting-zk/Cargo.toml --features \"curve-bls12-381 bench-cu\" --sbf-out-dir target/deploy-bench/bls12381",
     "bench:onchain": "ts-node --transpile-only --files -P ./tsconfig.json scripts/bench/onchain-bench.ts",
+    "bench:export-witness": "ts-node --transpile-only --files -P ./tsconfig.json scripts/bench/export-witness.ts",
+    "bench:ark": "cargo run --release --manifest-path research/ark-bench/Cargo.toml -- --root .",
     "relayer": "ts-node --files -P ./tsconfig.json relayer/server.ts",
     "demo": "ts-node --files -P ./tsconfig.json app/src/index.ts",
     "demo:attacks": "ts-node --files -P ./tsconfig.json app/src/attacks.ts",

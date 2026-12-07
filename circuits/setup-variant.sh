@@ -4,6 +4,8 @@
 # Uzycie:
 #   bash circuits/setup-variant.sh bls12381
 #   bash circuits/setup-variant.sh bn254      # ten sam lokalny setup dla BN254 (porownanie czasow setupu)
+#   bash circuits/setup-variant.sh bls12377   # TYLKO kompilacja: snarkjs nie obsluguje BLS12-377,
+#                                             # setup i dowod robi research/ark-bench (arkworks)
 #
 # Rozni sie od setup-circuit.sh:
 #   - wynik trafia do circuits/build-<krzywa>/, a circuits/build/ i vk_constants.rs zostaja bez zmian,
@@ -21,7 +23,8 @@ CURVE="${1:-}"
 case "$CURVE" in
   bn254)    PRIME="bn128";    PTAU_CURVE="bn128" ;;
   bls12381) PRIME="bls12381"; PTAU_CURVE="bls12381" ;;
-  *) echo "Uzycie: bash circuits/setup-variant.sh <bn254|bls12381>"; exit 1 ;;
+  bls12377) PRIME="bls12377"; PTAU_CURVE="" ;;
+  *) echo "Uzycie: bash circuits/setup-variant.sh <bn254|bls12381|bls12377>"; exit 1 ;;
 esac
 
 POWER="${POWER:-14}"
@@ -55,6 +58,34 @@ cd "$CIRCUIT_DIR"
 step compile circom "$NAME.circom" -l "$ROOT" --prime "$PRIME" --r1cs --wasm --sym --output "$OUT"
 cp "$OUT/${NAME}_js/$NAME.wasm" "$OUT/$NAME.wasm"
 
+write_times() {
+  {
+    echo "{"
+    echo "  \"curve\": \"$CURVE\","
+    echo "  \"power\": $POWER,"
+    echo "  \"date\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\","
+    echo "  \"circom\": \"$(circom --version)\","
+    echo "  \"stepsMs\": {"
+    for i in "${!TIMES[@]}"; do
+      sep=","; [ "$i" -eq $((${#TIMES[@]} - 1)) ] && sep=""
+      echo "    ${TIMES[$i]}$sep"
+    done
+    echo "  }"
+    echo "}"
+  } > "$OUT/setup-times.json"
+}
+
+# BLS12-377: snarkjs nie ma tej krzywej — konczymy na kompilacji
+if [ -z "$PTAU_CURVE" ]; then
+  write_times
+  echo ""
+  cat "$OUT/setup-times.json"
+  echo ""
+  echo "Gotowe: $OUT (tylko .r1cs i .wasm)."
+  echo "Dalej: npm run bench:export-witness -- --curve $CURVE, potem npm run bench:ark -- --curve $CURVE"
+  exit 0
+fi
+
 step ptau_new           "${SNARKJS[@]}" powersoftau new "$PTAU_CURVE" "$POWER" "$OUT/pot_0000.ptau"
 step ptau_contribute    "${SNARKJS[@]}" powersoftau contribute "$OUT/pot_0000.ptau" "$OUT/pot_0001.ptau" \
                           --name="Local bench" -e="$(entropy)"
@@ -68,21 +99,7 @@ step zkey_beacon        "${SNARKJS[@]}" zkey beacon "$OUT/${NAME}_0001.zkey" "$O
 step zkey_verify        "${SNARKJS[@]}" zkey verify "$OUT/$NAME.r1cs" "$OUT/pot_final.ptau" "$OUT/$NAME.zkey"
 step export_vkey        "${SNARKJS[@]}" zkey export verificationkey "$OUT/$NAME.zkey" "$OUT/verification_key.json"
 
-# Zapis czasow (JSON bez zaleznosci od jq)
-{
-  echo "{"
-  echo "  \"curve\": \"$CURVE\","
-  echo "  \"power\": $POWER,"
-  echo "  \"date\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\","
-  echo "  \"circom\": \"$(circom --version)\","
-  echo "  \"stepsMs\": {"
-  for i in "${!TIMES[@]}"; do
-    sep=","; [ "$i" -eq $((${#TIMES[@]} - 1)) ] && sep=""
-    echo "    ${TIMES[$i]}$sep"
-  done
-  echo "  }"
-  echo "}"
-} > "$OUT/setup-times.json"
+write_times
 
 echo ""
 "${SNARKJS[@]}" r1cs info "$OUT/$NAME.r1cs"
