@@ -1,0 +1,164 @@
+{
+  "rpc": "http://127.0.0.1:8899",
+  "validator": {
+    "feature-set": 3722100051,
+    "solana-core": "4.4.0"
+  },
+  "programId": "F284Z4mnsqB7CAcZBXG7HSpSXKhPnwJP3SzbQCTL1kk7",
+  "results": [
+    {
+      "ix": 0,
+      "name": "parowanie 2 par (sanity)",
+      "expectOk": true,
+      "ok": true,
+      "pass": true,
+      "unitsConsumed": 46301,
+      "err": null,
+      "stages": [
+        {
+          "from": "przed parowaniem (2 pary)",
+          "to": "po parowaniu (2 pary)",
+          "cu": 44980
+        }
+      ],
+      "logs": [
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program F284Z4mnsqB7CAcZBXG7HSpSXKhPnwJP3SzbQCTL1kk7 invoke [1]",
+        "Program log: etap: przed parowaniem (2 pary)",
+        "Program consumption: 1398792 units remaining",
+        "Program log: etap: po parowaniu (2 pary)",
+        "Program consumption: 1353812 units remaining",
+        "Program log: OK: syscall parowania BLS12-381 dziala",
+        "Program F284Z4mnsqB7CAcZBXG7HSpSXKhPnwJP3SzbQCTL1kk7 consumed 46151 of 1399850 compute units",
+        "Program F284Z4mnsqB7CAcZBXG7HSpSXKhPnwJP3SzbQCTL1kk7 success"
+      ]
+    },
+    {
+      "ix": 1,
+      "name": "MUL/ADD na G1 (sanity)",
+      "expectOk": true,
+      "ok": true,
+      "pass": true,
+      "unitsConsumed": 8136,
+      "err": null,
+      "stages": [
+        {
+          "from": "przed MUL",
+          "to": "po MUL, przed ADD",
+          "cu": 5780
+        },
+        {
+          "from": "po MUL, przed ADD",
+          "to": "po ADD",
+          "cu": 1163
+        }
+      ],
+      "logs": [
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program F284Z4mnsqB7CAcZBXG7HSpSXKhPnwJP3SzbQCTL1kk7 invoke [1]",
+        "Program log: etap: przed MUL",
+        "Program consumption: 1399141 units remaining",
+        "Program log: etap: po MUL, przed ADD",
+        "Program consumption: 1393361 units remaining",
+        "Program log: etap: po ADD",
+        "Program consumption: 1392198 units remaining",
+        "Program log: OK: MUL i ADD na G1 zgodne z off-chain",
+        "Program F284Z4mnsqB7CAcZBXG7HSpSXKhPnwJP3SzbQCTL1kk7 consumed 7986 of 1399850 compute units",
+        "Program F284Z4mnsqB7CAcZBXG7HSpSXKhPnwJP3SzbQCTL1kk7 success"
+      ]
+    },
+    {
+      "ix": 2,
+      "name": "weryfikacja Groth16 (wazny dowod)",
+      "expectOk": true,
+      "ok": true,
+      "pass": true,
+      "unitsConsumed": 98414,
+      "err": null,
+      "stages": [
+        {
+          "from": "start weryfikacji",
+          "to": "po vk_x (4 x MUL + 4 x ADD)",
+          "cu": 23862
+        },
+        {
+          "from": "po vk_x (4 x MUL + 4 x ADD)",
+          "to": "po negacji A i buforach, przed parowaniem (4 pary)",
+          "cu": 2517
+        },
+        {
+          "from": "po negacji A i buforach, przed parowaniem (4 pary)",
+          "to": "po parowaniu (4 pary)",
+          "cu": 71025
+        }
+      ],
+      "logs": [
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program F284Z4mnsqB7CAcZBXG7HSpSXKhPnwJP3SzbQCTL1kk7 invoke [1]",
+        "Program log: etap: start weryfikacji",
+        "Program consumption: 1399105 units remaining",
+        "Program log: etap: po vk_x (4 x MUL + 4 x ADD)",
+        "Program consumption: 1375243 units remaining",
+        "Program log: etap: po negacji A i buforach, przed parowaniem (4 pary)",
+        "Program consumption: 1372726 units remaining",
+        "Program log: etap: po parowaniu (4 pary)",
+        "Program consumption: 1301701 units remaining",
+        "Program log: OK: dowod Groth16 BLS12-381 wazny",
+        "Program F284Z4mnsqB7CAcZBXG7HSpSXKhPnwJP3SzbQCTL1kk7 consumed 98264 of 1399850 compute units",
+        "Program F284Z4mnsqB7CAcZBXG7HSpSXKhPnwJP3SzbQCTL1kk7 success"
+      ]
+    },
+    {
+      "ix": 3,
+      "name": "weryfikacja Groth16 (zepsute wejscie)",
+      "expectOk": false,
+      "ok": false,
+      "pass": true,
+      "unitsConsumed": 92685,
+      "err": {
+        "InstructionError": [
+          1,
+          {
+            "Custom": 3
+          }
+        ]
+      },
+      "stages": [
+        {
+          "from": "start weryfikacji",
+          "to": "po vk_x (4 x MUL + 4 x ADD)",
+          "cu": 23862
+        },
+        {
+          "from": "po vk_x (4 x MUL + 4 x ADD)",
+          "to": "po negacji A i buforach, przed parowaniem (4 pary)",
+          "cu": 2517
+        },
+        {
+          "from": "po negacji A i buforach, przed parowaniem (4 pary)",
+          "to": "po parowaniu (4 pary)",
+          "cu": 65270
+        }
+      ],
+      "logs": [
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program F284Z4mnsqB7CAcZBXG7HSpSXKhPnwJP3SzbQCTL1kk7 invoke [1]",
+        "Program log: etap: start weryfikacji",
+        "Program consumption: 1399102 units remaining",
+        "Program log: etap: po vk_x (4 x MUL + 4 x ADD)",
+        "Program consumption: 1375240 units remaining",
+        "Program log: etap: po negacji A i buforach, przed parowaniem (4 pary)",
+        "Program consumption: 1372723 units remaining",
+        "Program log: etap: po parowaniu (4 pary)",
+        "Program consumption: 1307453 units remaining",
+        "Program log: dowod NIEWAZNY",
+        "Program F284Z4mnsqB7CAcZBXG7HSpSXKhPnwJP3SzbQCTL1kk7 consumed 92535 of 1399850 compute units",
+        "Program F284Z4mnsqB7CAcZBXG7HSpSXKhPnwJP3SzbQCTL1kk7 failed: custom program error: 0x3"
+      ]
+    }
+  ]
+}

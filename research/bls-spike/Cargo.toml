@@ -1,0 +1,16 @@
+[package]
+name = "bls-spike"
+version = "0.1.0"
+edition = "2021"
+description = "Krok 3a czesci badawczej: test wykonalnosci syscalli BLS12-381 (SIMD-0388) z programu na solana-program 1.18"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "bls_spike"
+
+[features]
+no-entrypoint = []
+
+[dependencies]
+solana-program = "1.18"

@@ -428,6 +428,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bls-spike"
+version = "0.1.0"
+dependencies = [
+ "solana-program",
+]
+
+[[package]]
 name = "borsh"
 version = "0.9.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
