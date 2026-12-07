@@ -1,0 +1,336 @@
+{
+  "rpc": "http://127.0.0.1:8899",
+  "validator": {
+    "feature-set": 3722100051,
+    "solana-core": "4.4.0"
+  },
+  "programId": "FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL",
+  "cuLimit": 1400000,
+  "heapBytes": 262144,
+  "perOp": {
+    "fqMul": 5039.06,
+    "fq12Mul": null,
+    "fq12Square": 210285.8,
+    "g1Double": null,
+    "g1Add": null,
+    "fqInverse": 153798.8
+  },
+  "estimates": {
+    "finalExp_szacunek": 63661905.82891798,
+    "B_fqMul": 386773281.05653703,
+    "B_fq12Square": 273320422.7896826
+  },
+  "results": {
+    "0": {
+      "ix": 0,
+      "name": "pelna weryfikacja (4 pary)",
+      "ok": false,
+      "err": {
+        "InstructionError": [
+          2,
+          "ProgramFailedToComplete"
+        ]
+      },
+      "exceeded": true,
+      "oom": false,
+      "stackViolation": false,
+      "unitsConsumed": 1400000,
+      "checkpoints": [
+        {
+          "name": "start",
+          "remaining": 1399070
+        },
+        {
+          "name": "po deserializacji (bez walidacji)",
+          "remaining": 1277516
+        }
+      ],
+      "logs": [
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL invoke [1]",
+        "Program log: etap: start",
+        "Program consumption: 1399070 units remaining",
+        "Program log: etap: po deserializacji (bez walidacji)",
+        "Program consumption: 1277516 units remaining",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL consumed 1399644 of 1399700 compute units",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL failed: exceeded CUs meter at BPF instruction"
+      ]
+    },
+    "1": {
+      "ix": 1,
+      "name": "Fq mul",
+      "per": "fq_mul",
+      "ok": true,
+      "err": null,
+      "exceeded": false,
+      "oom": false,
+      "stackViolation": false,
+      "unitsConsumed": 516665,
+      "checkpoints": [
+        {
+          "name": "fq_mul start",
+          "remaining": 1387790
+        },
+        {
+          "name": "fq_mul koniec",
+          "remaining": 883884
+        }
+      ],
+      "logs": [
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL invoke [1]",
+        "Program log: etap: fq_mul start",
+        "Program consumption: 1387790 units remaining",
+        "Program log: etap: fq_mul koniec",
+        "Program consumption: 883884 units remaining",
+        "Program log: ops: 100",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL consumed 516309 of 1399700 compute units",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL success"
+      ]
+    },
+    "2": {
+      "ix": 2,
+      "name": "Fq12 mul",
+      "per": "fq12_mul",
+      "ok": false,
+      "err": {
+        "InstructionError": [
+          2,
+          "ProgramFailedToComplete"
+        ]
+      },
+      "exceeded": true,
+      "oom": false,
+      "stackViolation": false,
+      "unitsConsumed": 1400000,
+      "checkpoints": [
+        {
+          "name": "fq12_mul start",
+          "remaining": 1175610
+        }
+      ],
+      "logs": [
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL invoke [1]",
+        "Program log: etap: fq12_mul start",
+        "Program consumption: 1175610 units remaining",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL consumed 1399644 of 1399700 compute units",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL failed: exceeded CUs meter at BPF instruction"
+      ]
+    },
+    "3": {
+      "ix": 3,
+      "name": "Fq12 square",
+      "per": "fq12_square",
+      "ok": true,
+      "err": null,
+      "exceeded": false,
+      "oom": false,
+      "stackViolation": false,
+      "unitsConsumed": 1066199,
+      "checkpoints": [
+        {
+          "name": "fq12_square start",
+          "remaining": 1385700
+        },
+        {
+          "name": "fq12_square koniec",
+          "remaining": 334271
+        }
+      ],
+      "logs": [
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL invoke [1]",
+        "Program log: etap: fq12_square start",
+        "Program consumption: 1385700 units remaining",
+        "Program log: etap: fq12_square koniec",
+        "Program consumption: 334271 units remaining",
+        "Program log: ops: 5",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL consumed 1065843 of 1399700 compute units",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL success"
+      ]
+    },
+    "4": {
+      "ix": 4,
+      "name": "G1 double + add",
+      "per": "g1",
+      "ok": false,
+      "err": {
+        "InstructionError": [
+          2,
+          "ProgramFailedToComplete"
+        ]
+      },
+      "exceeded": true,
+      "oom": false,
+      "stackViolation": false,
+      "unitsConsumed": 1400000,
+      "checkpoints": [
+        {
+          "name": "g1_double start",
+          "remaining": 1366807
+        },
+        {
+          "name": "g1_double koniec / g1_add start",
+          "remaining": 726227
+        }
+      ],
+      "logs": [
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL invoke [1]",
+        "Program log: etap: g1_double start",
+        "Program consumption: 1366807 units remaining",
+        "Program log: etap: g1_double koniec / g1_add start",
+        "Program consumption: 726227 units remaining",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL consumed 1399644 of 1399700 compute units",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL failed: exceeded CUs meter at BPF instruction"
+      ]
+    },
+    "5": {
+      "ix": 5,
+      "name": "Fq inverse",
+      "per": "fq_inverse",
+      "ok": true,
+      "err": null,
+      "exceeded": false,
+      "oom": false,
+      "stackViolation": false,
+      "unitsConsumed": 781685,
+      "checkpoints": [
+        {
+          "name": "fq_inverse start",
+          "remaining": 1387825
+        },
+        {
+          "name": "fq_inverse koniec",
+          "remaining": 618831
+        }
+      ],
+      "logs": [
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL invoke [1]",
+        "Program log: etap: fq_inverse start",
+        "Program consumption: 1387825 units remaining",
+        "Program log: etap: fq_inverse koniec",
+        "Program consumption: 618831 units remaining",
+        "Program log: ops: 5",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL consumed 781329 of 1399700 compute units",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL success"
+      ]
+    },
+    "6": {
+      "ix": 6,
+      "name": "petla Millera, 1 para",
+      "ok": false,
+      "err": {
+        "InstructionError": [
+          2,
+          "ProgramFailedToComplete"
+        ]
+      },
+      "exceeded": true,
+      "oom": false,
+      "stackViolation": false,
+      "unitsConsumed": 1400000,
+      "checkpoints": [
+        {
+          "name": "miller_1 start",
+          "remaining": 1366096
+        }
+      ],
+      "logs": [
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL invoke [1]",
+        "Program log: etap: miller_1 start",
+        "Program consumption: 1366096 units remaining",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL consumed 1399644 of 1399700 compute units",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL failed: exceeded CUs meter at BPF instruction"
+      ]
+    },
+    "7": {
+      "ix": 7,
+      "name": "potegowanie koncowe",
+      "ok": false,
+      "err": {
+        "InstructionError": [
+          2,
+          "ProgramFailedToComplete"
+        ]
+      },
+      "exceeded": false,
+      "oom": false,
+      "stackViolation": false,
+      "unitsConsumed": 12624,
+      "checkpoints": [
+        {
+          "name": "final_exp start",
+          "remaining": 1387778
+        }
+      ],
+      "logs": [
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL invoke [1]",
+        "Program log: etap: final_exp start",
+        "Program consumption: 1387778 units remaining",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL consumed 12268 of 1399700 compute units",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL failed: Overlapping copy"
+      ]
+    },
+    "8": {
+      "ix": 8,
+      "name": "walidacja punktow dowodu",
+      "ok": false,
+      "err": {
+        "InstructionError": [
+          2,
+          "ProgramFailedToComplete"
+        ]
+      },
+      "exceeded": true,
+      "oom": false,
+      "stackViolation": false,
+      "unitsConsumed": 1400000,
+      "checkpoints": [
+        {
+          "name": "walidacja start",
+          "remaining": 1398902
+        }
+      ],
+      "logs": [
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL invoke [1]",
+        "Program log: etap: walidacja start",
+        "Program consumption: 1398902 units remaining",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL consumed 1399644 of 1399700 compute units",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL failed: exceeded CUs meter at BPF instruction"
+      ]
+    }
+  }
+}

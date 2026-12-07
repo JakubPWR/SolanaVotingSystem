@@ -1,0 +1,242 @@
+{
+  "rpc": "http://127.0.0.1:8899",
+  "validator": {
+    "feature-set": 3722100051,
+    "solana-core": "4.4.0"
+  },
+  "programId": "FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL",
+  "cuLimit": 1400000,
+  "heapBytes": 262144,
+  "perOp": {
+    "fqMul": null,
+    "fq12Mul": null,
+    "fq12Square": null,
+    "g1Double": null,
+    "g1Add": null,
+    "fqInverse": null
+  },
+  "estimates": {},
+  "results": {
+    "0": {
+      "ix": 0,
+      "name": "pelna weryfikacja (4 pary)",
+      "ok": false,
+      "err": {
+        "InstructionError": [
+          2,
+          "ProgramFailedToComplete"
+        ]
+      },
+      "exceeded": false,
+      "oom": false,
+      "unitsConsumed": 1400000,
+      "checkpoints": [],
+      "logs": [
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL invoke [1]",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL consumed 48 of 1399700 compute units",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL failed: Access violation in stack frame 0 at address 0x1fffff378 of size 8"
+      ]
+    },
+    "1": {
+      "ix": 1,
+      "name": "Fq mul",
+      "per": "fq_mul",
+      "ok": false,
+      "err": {
+        "InstructionError": [
+          2,
+          "ProgramFailedToComplete"
+        ]
+      },
+      "exceeded": false,
+      "oom": false,
+      "unitsConsumed": 1400000,
+      "checkpoints": [],
+      "logs": [
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL invoke [1]",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL consumed 48 of 1399700 compute units",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL failed: Access violation in stack frame 0 at address 0x1fffff378 of size 8"
+      ]
+    },
+    "2": {
+      "ix": 2,
+      "name": "Fq12 mul",
+      "per": "fq12_mul",
+      "ok": false,
+      "err": {
+        "InstructionError": [
+          2,
+          "ProgramFailedToComplete"
+        ]
+      },
+      "exceeded": false,
+      "oom": false,
+      "unitsConsumed": 1400000,
+      "checkpoints": [],
+      "logs": [
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL invoke [1]",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL consumed 48 of 1399700 compute units",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL failed: Access violation in stack frame 0 at address 0x1fffff378 of size 8"
+      ]
+    },
+    "3": {
+      "ix": 3,
+      "name": "Fq12 square",
+      "per": "fq12_square",
+      "ok": false,
+      "err": {
+        "InstructionError": [
+          2,
+          "ProgramFailedToComplete"
+        ]
+      },
+      "exceeded": false,
+      "oom": false,
+      "unitsConsumed": 1400000,
+      "checkpoints": [],
+      "logs": [
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL invoke [1]",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL consumed 48 of 1399700 compute units",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL failed: Access violation in stack frame 0 at address 0x1fffff378 of size 8"
+      ]
+    },
+    "4": {
+      "ix": 4,
+      "name": "G1 double + add",
+      "per": "g1",
+      "ok": false,
+      "err": {
+        "InstructionError": [
+          2,
+          "ProgramFailedToComplete"
+        ]
+      },
+      "exceeded": false,
+      "oom": false,
+      "unitsConsumed": 1400000,
+      "checkpoints": [],
+      "logs": [
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL invoke [1]",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL consumed 48 of 1399700 compute units",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL failed: Access violation in stack frame 0 at address 0x1fffff378 of size 8"
+      ]
+    },
+    "5": {
+      "ix": 5,
+      "name": "Fq inverse",
+      "per": "fq_inverse",
+      "ok": false,
+      "err": {
+        "InstructionError": [
+          2,
+          "ProgramFailedToComplete"
+        ]
+      },
+      "exceeded": false,
+      "oom": false,
+      "unitsConsumed": 1400000,
+      "checkpoints": [],
+      "logs": [
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL invoke [1]",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL consumed 48 of 1399700 compute units",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL failed: Access violation in stack frame 0 at address 0x1fffff378 of size 8"
+      ]
+    },
+    "6": {
+      "ix": 6,
+      "name": "petla Millera, 1 para",
+      "ok": false,
+      "err": {
+        "InstructionError": [
+          2,
+          "ProgramFailedToComplete"
+        ]
+      },
+      "exceeded": false,
+      "oom": false,
+      "unitsConsumed": 1400000,
+      "checkpoints": [],
+      "logs": [
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL invoke [1]",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL consumed 48 of 1399700 compute units",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL failed: Access violation in stack frame 0 at address 0x1fffff378 of size 8"
+      ]
+    },
+    "7": {
+      "ix": 7,
+      "name": "potegowanie koncowe",
+      "ok": false,
+      "err": {
+        "InstructionError": [
+          2,
+          "ProgramFailedToComplete"
+        ]
+      },
+      "exceeded": false,
+      "oom": false,
+      "unitsConsumed": 1400000,
+      "checkpoints": [],
+      "logs": [
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL invoke [1]",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL consumed 48 of 1399700 compute units",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL failed: Access violation in stack frame 0 at address 0x1fffff378 of size 8"
+      ]
+    },
+    "8": {
+      "ix": 8,
+      "name": "walidacja punktow dowodu",
+      "ok": false,
+      "err": {
+        "InstructionError": [
+          2,
+          "ProgramFailedToComplete"
+        ]
+      },
+      "exceeded": false,
+      "oom": false,
+      "unitsConsumed": 1400000,
+      "checkpoints": [],
+      "logs": [
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL invoke [1]",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL consumed 48 of 1399700 compute units",
+        "Program FC761xnNZMxcaKQkqZjmjVrw6nC3GTyS9fgfkW6G2mhL failed: Access violation in stack frame 0 at address 0x1fffff378 of size 8"
+      ]
+    }
+  }
+}
