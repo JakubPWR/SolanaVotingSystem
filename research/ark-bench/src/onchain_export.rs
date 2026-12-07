@@ -122,19 +122,19 @@ pub fn micro(circuit: CircomCircuit<Fr>, out: &std::path::Path) -> Result<(), St
         "fqInverseNs": time_ns(20_000, || { black_box(black_box(a).inverse()); }),
         "fq12MulNs": time_ns(20_000, || { black_box(black_box(f12) * black_box(f12)); }),
         "fq12SquareNs": time_ns(20_000, || { black_box(black_box(f12).square()); }),
-        "g1DoubleNs": time_ns(100_000, || { black_box(black_box(g).double()); }),
-        "g1AddNs": time_ns(100_000, || { black_box(black_box(g) + black_box(g.double())); }),
-        "millerLoop1Ns": time_ns(500, || { black_box(Bls12_377::multi_miller_loop([proof.a], [proof.b])); }),
-        "millerLoop4Ns": time_ns(200, || { black_box(Bls12_377::multi_miller_loop(
+        "g1DoubleNs": time_ns(100_000, || { let _ = black_box(black_box(g).double()); }),
+        "g1AddNs": time_ns(100_000, || { let _ = black_box(black_box(g) + black_box(g.double())); }),
+        "millerLoop1Ns": time_ns(500, || { let _ = black_box(Bls12_377::multi_miller_loop([proof.a], [proof.b])); }),
+        "millerLoop4Ns": time_ns(200, || { let _ = black_box(Bls12_377::multi_miller_loop(
             [proof.a, proof.a, proof.a, proof.a], [proof.b, proof.b, proof.b, proof.b])); }),
         "finalExpNs": time_ns(200, || { black_box(Bls12_377::final_exponentiation(MillerLoopOutput(black_box(ml)))); }),
         "finalExpBaseNs": time_ns(200, || { black_box(Bls12_377::final_exponentiation(MillerLoopOutput(Fq12::from_base_prime_field(black_box(a))))); }),
         "validateProofNs": time_ns(200, || {
             use ark_serialize::CanonicalDeserialize;
             let (pa, pb, pc) = (bytes(&proof.a), bytes(&proof.b), bytes(&proof.c));
-            black_box(G1Affine::deserialize_uncompressed(&pa[..]).unwrap());
-            black_box(ark_bls12_377::G2Affine::deserialize_uncompressed(&pb[..]).unwrap());
-            black_box(G1Affine::deserialize_uncompressed(&pc[..]).unwrap());
+            let _ = black_box(G1Affine::deserialize_uncompressed(&pa[..]).unwrap());
+            let _ = black_box(ark_bls12_377::G2Affine::deserialize_uncompressed(&pb[..]).unwrap());
+            let _ = black_box(G1Affine::deserialize_uncompressed(&pc[..]).unwrap());
         }),
         "verifyNs": time_ns(200, || { black_box(verify()); }),
     });

@@ -1,0 +1,1 @@
+{"curve":"bls12377","finalExpBaseNs":404678.75,"finalExpNs":557296.25,"fq12MulNs":2609.2146,"fq12SquareNs":1840.84165,"fqInverseNs":3979.75,"fqMulNs":31.1725,"g1AddNs":820.24958,"g1DoubleNs":256.56917,"millerLoop1Ns":389401.0,"millerLoop4Ns":1165336.455,"note":"ns na operacje, jeden watek","type":"micro","validateProofNs":588480.83,"verifyNs":2392646.665}
