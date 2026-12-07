@@ -23,7 +23,7 @@ export const FIXTURE_VOTERS = 8;
 export const FIXTURE_VOTER_INDEX = 3;
 
 /** 31 bajtow z SHA-256(label) jako liczba: < 2^248 < r, wiec zawsze poprawny element ciala. */
-function deterministicField(label: string): bigint {
+export function deterministicField(label: string): bigint {
   const hex = crypto.createHash("sha256").update(label).digest("hex").slice(0, 62);
   return BigInt("0x" + hex);
 }

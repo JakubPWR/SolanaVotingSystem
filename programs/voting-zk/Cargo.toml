@@ -14,6 +14,10 @@ no-log-ix-name = []
 cpi = ["no-entrypoint"]
 default = []
 testing = []
+# Czesc badawcza: weryfikacja na BLS12-381 zamiast BN254 (wymaga walidatora Agave 4.x)
+curve-bls12-381 = []
+# Czesc badawcza: logi pozostalych CU na granicach etapow weryfikacji
+bench-cu = []
 idl-build = ["anchor-lang/idl-build"]
 
 [dependencies]

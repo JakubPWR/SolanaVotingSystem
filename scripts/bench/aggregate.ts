@@ -17,7 +17,13 @@ import * as path from "path";
 
 const ROOT = path.join(__dirname, "..", "..");
 const RESULTS = path.join(ROOT, "bench", "results");
-const METRICS = ["witnessMs", "proveMs", "verifyMs", "totalMs", "curveInitMs", "maxRssMB"] as const;
+const METRICS = [
+  "witnessMs", "proveMs", "verifyMs", "totalMs", "curveInitMs", "maxRssMB",
+  // on-chain (onchain-bench.ts)
+  "cuTx", "cuVerify", "cuVkX", "cuPrep", "cuPairing", "cuHandler", "cuHandlerOutsideVerify", "txBytes", "feeLamports",
+] as const;
+const OFFCHAIN = ["witnessMs", "proveMs", "verifyMs", "totalMs", "maxRssMB"];
+const ONCHAIN = ["cuTx", "cuVerify", "cuVkX", "cuPairing", "cuPrep", "cuHandlerOutsideVerify", "txBytes"];
 
 /** Kwantyl z interpolacja liniowa (metoda 7, jak domyslnie w R i Excelu PERCENTILE.INC). */
 function quantile(sorted: number[], q: number): number {
@@ -73,7 +79,7 @@ function main() {
   const csv = [header.join(",")];
   const esc = (s: string) => (/[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
 
-  console.log("krzywa   tryb  watki    n   witness   prove  verify   total  maxRSS[MB]   (mediany, ms)");
+  const tables: Record<string, string[]> = { off: [], on: [] };
   for (const { key, rows } of groups.values()) {
     const medians: Record<string, number> = {};
     for (const m of METRICS) {
@@ -88,11 +94,21 @@ function main() {
           .join(",")
       );
     }
-    const f = (m: string) => (medians[m] ?? NaN).toFixed(1).padStart(8);
-    console.log(
-      `${key.curve.padEnd(8)} ${key.mode.padEnd(5)} ${key.threads.padEnd(6)} ${String(rows.length).padStart(4)}` +
-        `${f("witnessMs")}${f("proveMs")}${f("verifyMs")}${f("totalMs")}${f("maxRssMB")}   ${key.label}`
+    const onchain = key.mode === "onchain";
+    const cols = onchain ? ONCHAIN : OFFCHAIN;
+    const f = (m: string) => (medians[m] === undefined ? "-" : medians[m].toFixed(onchain ? 0 : 1)).padStart(onchain ? 9 : 8);
+    tables[onchain ? "on" : "off"].push(
+      `${key.curve.padEnd(8)} ${key.mode.padEnd(7)} ${key.threads.padEnd(6)} ${String(rows.length).padStart(4)}` +
+        cols.map(f).join("") + `   ${key.label}`
     );
+  }
+  if (tables.off.length) {
+    console.log("krzywa   tryb    watki    n witness   prove  verify   total  maxRSS[MB]   (mediany, ms)");
+    tables.off.forEach((l) => console.log(l));
+  }
+  if (tables.on.length) {
+    console.log("\nkrzywa   tryb    watki    n    CU tx   weryf.     vk_x parowanie   bufory  reszta     tx[B]   (mediany, CU)");
+    tables.on.forEach((l) => console.log(l));
   }
 
   // summary.csv laduje obok plikow wejsciowych (domyslnie bench/results)

@@ -18,61 +18,20 @@ import * as snarkjs from "snarkjs";
 import { bls12_381 } from "@noble/curves/bls12-381";
 import { getVariant } from "./curves";
 import { buildFixture } from "./fixture";
+import { BLS12_381_P, beBytes, g1Bls, g2Bls, rustArray, rustBytes } from "./bls-encoding";
 
 const ROOT = path.join(__dirname, "..", "..");
 const OUT = path.join(ROOT, "research", "bls-spike", "src", "constants.rs");
 
-/** Modul ciala bazowego Fq krzywej BLS12-381. */
-const P = BigInt(
-  "0x1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaaab"
-);
-
-const be = (x: bigint, len: number): number[] => {
-  const h = x.toString(16).padStart(len * 2, "0");
-  if (h.length > len * 2) throw new Error(`Liczba nie miesci sie w ${len} B`);
-  return Array.from({ length: len }, (_, i) => parseInt(h.slice(i * 2, i * 2 + 2), 16));
-};
-
-/** snarkjs G1: [x, y, z] dziesietnie, z = 1 (afinicznie). */
-function g1(p: string[]): number[] {
-  if (p[2] !== "1") throw new Error("Punkt G1 w nieskonczonosci albo nieafiniczny");
-  return [...be(BigInt(p[0]), 48), ...be(BigInt(p[1]), 48)];
-}
-
-/** snarkjs G2: [[x.c0, x.c1], [y.c0, y.c1], [1, 0]] -> BE: x.c1 || x.c0 || y.c1 || y.c0 (SIMD-0388). */
-function g2(p: string[][]): number[] {
-  if (p[2][0] !== "1" || p[2][1] !== "0") throw new Error("Punkt G2 w nieskonczonosci albo nieafiniczny");
-  return [
-    ...be(BigInt(p[0][1]), 48), ...be(BigInt(p[0][0]), 48),
-    ...be(BigInt(p[1][1]), 48), ...be(BigInt(p[1][0]), 48),
-  ];
-}
+const P = BLS12_381_P;
+const be = beBytes;
+const g1 = g1Bls;
+const g2 = g2Bls;
 
 const negG1 = (b: number[]): number[] => {
   const y = BigInt("0x" + Buffer.from(b.slice(48)).toString("hex"));
   return [...b.slice(0, 48), ...be(P - y, 48)];
 };
-
-function rustBytes(name: string, bytes: number[], doc: string): string {
-  const rows: string[] = [];
-  for (let i = 0; i < bytes.length; i += 16) {
-    rows.push("    " + bytes.slice(i, i + 16).map((x) => "0x" + x.toString(16).padStart(2, "0")).join(", ") + ",");
-  }
-  return `/// ${doc}\npub const ${name}: [u8; ${bytes.length}] = [\n${rows.join("\n")}\n];\n`;
-}
-
-function rustArray(name: string, items: number[][], doc: string): string {
-  const body = items
-    .map((bytes, idx) => {
-      const rows: string[] = [];
-      for (let i = 0; i < bytes.length; i += 16) {
-        rows.push("        " + bytes.slice(i, i + 16).map((x) => "0x" + x.toString(16).padStart(2, "0")).join(", ") + ",");
-      }
-      return `    // [${idx}]\n    [\n${rows.join("\n")}\n    ],`;
-    })
-    .join("\n");
-  return `/// ${doc}\npub const ${name}: [[u8; ${items[0].length}]; ${items.length}] = [\n${body}\n];\n`;
-}
 
 // --- kontrola niezalezna: @noble/curves ---
 

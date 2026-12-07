@@ -4,6 +4,8 @@ pub mod state;
 pub mod errors;
 pub mod vk;
 pub mod vk_constants;
+#[cfg(feature = "curve-bls12-381")]
+pub mod vk_constants_bls12_381;
 
 use anchor_lang::system_program;
 use solana_program::poseidon;
@@ -107,11 +109,12 @@ pub mod voting_zk {
     /// Wyborcy nie moga byc identyfikowani — tylko nullifier i commitment sa publiczne.
     pub fn cast_vote(
         ctx:             Context<CastVote>,
-        proof_bytes:     [u8; 256],
+        proof_bytes:     [u8; vk::PROOF_LEN],
         nullifier:       [u8; 32],
         merkle_root:     [u8; 32],
         vote_commitment: [u8; 32],
     ) -> Result<()> {
+        vk::cu_checkpoint("etap: cast_vote start");
         let poll = &mut ctx.accounts.poll;
 
         // --- Walidacje stanu ---
@@ -171,6 +174,7 @@ pub mod voting_zk {
             slot:            Clock::get()?.slot,
         });
 
+        vk::cu_checkpoint("etap: cast_vote koniec");
         Ok(())
     }
 
@@ -188,6 +192,15 @@ pub mod voting_zk {
         vote: u8,
         salt: [u8; 32],
     ) -> Result<()> {
+        // Wariant badawczy BLS12-381: syscall Poseidona w Solanie ma parametry tylko
+        // dla BN254, wiec commitment z obwodu (cialo BLS12-381) nie dalby sie tu policzyc.
+        // W tym wariancie mierzymy wylacznie cast_vote.
+        #[cfg(feature = "curve-bls12-381")]
+        {
+            msg!("reveal_vote niedostepne w wariancie curve-bls12-381 (Poseidon on-chain tylko dla BN254)");
+            return err!(VotingError::CryptoError);
+        }
+
         let poll = &mut ctx.accounts.poll;
         match poll.phase(Clock::get()?.unix_timestamp) {
             Phase::Reveal => {}
@@ -422,7 +435,7 @@ pub struct InitializePoll<'info> {
 }
 
 #[derive(Accounts)]
-#[instruction(proof_bytes: [u8; 256], nullifier: [u8; 32])]
+#[instruction(proof_bytes: [u8; vk::PROOF_LEN], nullifier: [u8; 32])]
 pub struct CastVote<'info> {
     /// Tylko platnik oplat i rentu (wyborca, jednorazowy portfel albo relayer).
     /// Nie ma znaczenia dla logiki — uprawnieniem do glosu jest dowod ZK.
