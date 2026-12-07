@@ -1,0 +1,33 @@
+[package]
+name = "bls12377-onchain"
+version = "0.1.0"
+edition = "2021"
+description = "Krok 4b czesci badawczej: weryfikacja Groth16 BLS12-377 w czystym kodzie programu (bez syscalli)"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "bls12377_onchain"
+
+# Osobny workspace: arkworks nie trafia do Cargo.lock programu voting-zk
+[workspace]
+
+[features]
+default = ["custom-heap"]
+no-entrypoint = []
+# Wlasny alokator (256 KB zamiast domyslnych 32 KB); transakcja prosi o requestHeapFrame
+custom-heap = []
+
+[dependencies]
+solana-program = "=1.18.26"
+ark-bls12-377 = { version = "0.4", default-features = false, features = ["curve"] }
+ark-ec = { version = "0.4", default-features = false }
+ark-ff = { version = "0.4", default-features = false }
+ark-serialize = { version = "0.4", default-features = false }
+# ahash (przez hashbrown w ark-ec) ciagnie getrandom, ktory nie zna celu SBF
+getrandom = { version = "0.2", features = ["custom"] }
+
+[profile.release]
+overflow-checks = false
+lto = "fat"
+codegen-units = 1

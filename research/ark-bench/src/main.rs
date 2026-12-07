@@ -16,6 +16,7 @@
 //! (snarkjs ma ja gotowa w .zkey), a setup jest jednorazowy i losowy (circuit_specific_setup).
 
 mod circom;
+mod onchain_export;
 
 use ark_ec::pairing::Pairing;
 use ark_groth16::Groth16;
@@ -40,6 +41,10 @@ struct Args {
     setup_runs: usize,
     label: String,
     root: PathBuf,
+    /// Krok 4b: zapis stalych BLS12-377 dla research/bls12377-onchain.
+    export_onchain: Option<PathBuf>,
+    /// Krok 4b: natywne mikropomiary BLS12-377 (JSON).
+    micro: Option<PathBuf>,
 }
 
 fn parse_args() -> Args {
@@ -58,6 +63,8 @@ fn parse_args() -> Args {
         setup_runs: get("setup-runs", "3").parse().expect("--setup-runs"),
         label: get("label", ""),
         root: PathBuf::from(get("root", "../..")),
+        export_onchain: Some(get("export-onchain", "")).filter(|s| !s.is_empty()).map(PathBuf::from),
+        micro: Some(get("micro", "")).filter(|s| !s.is_empty()).map(PathBuf::from),
     }
 }
 
@@ -94,28 +101,32 @@ fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.0
 }
 
-fn bench<E: Pairing>(a: &Args, dir: &str, label: &str, field_bytes: usize) -> Result<(), String> {
+/// Wczytuje .r1cs i .wtns wariantu i sprawdza, ze swiadek spelnia wszystkie constrainty.
+fn load_circuit<F: ark_ff::PrimeField>(a: &Args, dir: &str) -> Result<CircomCircuit<F>, String> {
     let build = a.root.join("circuits").join(dir);
     let r1cs_data = fs::read(build.join("vote.r1cs")).map_err(|e| format!("{}: {e}", build.join("vote.r1cs").display()))?;
     let wtns_path = build.join("bench.wtns");
     let wtns_data = fs::read(&wtns_path)
         .map_err(|e| format!("{}: {e} (uruchom: npm run bench:export-witness -- --curve {})", wtns_path.display(), a.curve))?;
 
-    let r1cs = read_r1cs::<E::ScalarField>(&r1cs_data)?;
-    let witness = read_wtns::<E::ScalarField>(&wtns_data)?;
+    let r1cs = read_r1cs::<F>(&r1cs_data)?;
+    let witness = read_wtns::<F>(&wtns_data)?;
     if witness.len() != r1cs.n_wires {
         return Err(format!("swiadek ma {} wartosci, obwod {} drutow", witness.len(), r1cs.n_wires));
     }
-    let n_constraints = r1cs.constraints.len();
     let circuit = CircomCircuit { r1cs: Arc::new(r1cs), witness: Arc::new(witness) };
-    let public = circuit.public_inputs();
-
-    // Kontrola: swiadek spelnia wszystkie constrainty
-    let cs = ConstraintSystem::<E::ScalarField>::new_ref();
+    let cs = ConstraintSystem::<F>::new_ref();
     circuit.clone().generate_constraints(cs.clone()).map_err(|e| e.to_string())?;
     if !cs.is_satisfied().map_err(|e| e.to_string())? {
         return Err("swiadek NIE spelnia constraintow obwodu".into());
     }
+    Ok(circuit)
+}
+
+fn bench<E: Pairing>(a: &Args, dir: &str, label: &str, field_bytes: usize) -> Result<(), String> {
+    let circuit = load_circuit::<E::ScalarField>(a, dir)?;
+    let n_constraints = circuit.r1cs.constraints.len();
+    let public = circuit.public_inputs();
 
     // Wyniki
     let results = a.root.join("bench").join("results");
@@ -218,6 +229,26 @@ fn main() {
         eprintln!("--threads: multi albo single");
         std::process::exit(1);
     }
+    // Krok 4b: tryby pomocnicze dla BLS12-377
+ if a.export_onchain.is_some() || a.micro.is_some() {
+        // Mikropomiary w jednym watku (program on-chain tez liczy w jednym watku)
+        let _ = rayon::ThreadPoolBuilder::new().num_threads(1).build_global();
+        let r = load_circuit::<ark_bls12_377::Fr>(&a, "build-bls12377").and_then(|c| {
+            if let Some(p) = &a.export_onchain {
+                onchain_export::export_constants(c.clone(), p)?;
+            }
+            if let Some(p) = &a.micro {
+                onchain_export::micro(c, p)?;
+            }
+            Ok(())
+        });
+        if let Err(e) = r {
+            eprintln!("BLAD: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     let r = match a.curve.as_str() {
         "bn254" => bench::<ark_bn254::Bn254>(&a, "build", "BN254", 32),
         "bls12381" => bench::<ark_bls12_381::Bls12_381>(&a, "build-bls12381", "BLS12-381", 48),
