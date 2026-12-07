@@ -1,0 +1,17 @@
+{
+  "curve": "bn254",
+  "power": 14,
+  "date": "2026-12-07T13:35:49Z",
+  "circom": "circom compiler 2.2.3",
+  "stepsMs": {
+    "compile": 680,
+    "ptau_new": 572,
+    "ptau_contribute": 6858,
+    "ptau_prepare_phase2": 105380,
+    "groth16_setup": 4331,
+    "zkey_contribute": 935,
+    "zkey_beacon": 906,
+    "zkey_verify": 4580,
+    "export_vkey": 298
+  }
+}
