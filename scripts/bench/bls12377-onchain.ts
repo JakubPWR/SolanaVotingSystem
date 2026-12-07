@@ -87,10 +87,11 @@ async function main() {
     const cp = checkpoints(logs);
     const exceeded = logs.some((l) => /exceeded CUs meter|Computational budget exceeded/.test(l));
     const oom = logs.some((l) => /memory allocation failed|out of memory/i.test(l));
-    results[c.ix] = { ...c, ok: sim.value.err === null, err: sim.value.err, exceeded, oom, unitsConsumed: sim.value.unitsConsumed, checkpoints: cp, logs };
+    const stack = logs.some((l) => /Access violation in stack frame/.test(l));
+    results[c.ix] = { ...c, ok: sim.value.err === null, err: sim.value.err, exceeded, oom, stackViolation: stack, unitsConsumed: sim.value.unitsConsumed, checkpoints: cp, logs };
 
     console.log(`[ix ${c.ix}] ${c.name}: ${sim.value.err === null ? "sukces" : "BLAD " + JSON.stringify(sim.value.err)}` +
-      `${exceeded ? " (przekroczony limit CU)" : ""}${oom ? " (brak pamieci)" : ""}, CU: ${sim.value.unitsConsumed}`);
+      `${exceeded ? " (przekroczony limit CU)" : ""}${oom ? " (brak pamieci)" : ""}${stack ? " (przekroczony stos 4 KB)" : ""}, CU: ${sim.value.unitsConsumed}`);
     for (let i = 1; i < cp.length; i++) {
       console.log(`    ${String(cp[i - 1].remaining - cp[i].remaining).padStart(9)} CU  ${cp[i - 1].name} -> ${cp[i].name}`);
     }
@@ -110,6 +111,7 @@ async function main() {
     miller1: seg(r[6].checkpoints, "miller_1 start", "miller_1 koniec"),
     finalExp: seg(r[7].checkpoints, "final_exp start", "final_exp koniec"),
     vkX: seg(r[0].checkpoints, "po deserializacji (bez walidacji)", "po vk_x"),
+    miller4: seg(r[0].checkpoints, "po vk_x", "po petli Millera (4 pary)"),
     validate: seg(r[8].checkpoints, "walidacja start", "walidacja: C (G1) koniec"),
   };
   console.log("\nCU na operacje (on-chain):");
@@ -120,8 +122,17 @@ async function main() {
   const fullCu = r[0].ok ? seg(r[0].checkpoints, "start", "po potegowaniu koncowym") : undefined;
   if (fs.existsSync(MICRO)) {
     const m = JSON.parse(fs.readFileSync(MICRO, "utf8"));
-    if (perOp.vkX !== undefined && perOp.miller1 !== undefined && perOp.finalExp !== undefined) {
-      estimates.A_skladowe = perOp.vkX + perOp.miller1 * (m.millerLoop4Ns / m.millerLoop1Ns) + perOp.finalExp;
+    // Potegowanie koncowe: zmierzone albo (gdy nie dziala na SBF) z proporcji do Fq12 mul / square
+    const feFromMul = perOp.fq12Mul !== undefined && !Number.isNaN(perOp.fq12Mul) ? perOp.fq12Mul * (m.finalExpNs / m.fq12MulNs) : undefined;
+    const feFromSq = perOp.fq12Square !== undefined && !Number.isNaN(perOp.fq12Square) ? perOp.fq12Square * (m.finalExpNs / m.fq12SquareNs) : undefined;
+    const feEst = [feFromMul, feFromSq].filter((x): x is number => x !== undefined);
+    const finalExp = perOp.finalExp ?? (feEst.length ? feEst.reduce((a, b) => a + b, 0) / feEst.length : undefined);
+    if (perOp.finalExp === undefined && finalExp !== undefined) {
+      estimates.finalExp_szacunek = finalExp;
+    }
+    const miller4 = perOp.miller4 ?? (perOp.miller1 !== undefined ? perOp.miller1 * (m.millerLoop4Ns / m.millerLoop1Ns) : undefined);
+    if (perOp.vkX !== undefined && miller4 !== undefined && finalExp !== undefined) {
+      estimates.A_skladowe = perOp.vkX + miller4 + finalExp;
     }
     const ratio = (cu: number | undefined, ns: number) => (cu !== undefined && !Number.isNaN(cu) ? cu * (m.verifyNs / ns) : undefined);
     const B = {

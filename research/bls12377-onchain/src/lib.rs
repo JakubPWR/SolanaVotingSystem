@@ -13,6 +13,11 @@
 //!   8 — walidacja punktow dowodu (na krzywej + w podgrupie), czyli to, co robi bezpieczny weryfikator.
 //!
 //! Kazdy etap loguje "etap: ..." i pozostale CU.
+//!
+//! Stos SBF ma 4 KB na ramke funkcji, dlatego handlery i etapy weryfikacji sa osobnymi
+//! funkcjami (#[inline(never)]), a duze wartosci leza na stercie (Box). Funkcja
+//! `final_exponentiation` z arkworks 0.4 i tak ma ramke ok. 5 KB (blad przy budowaniu),
+//! wiec potegowanie koncowe konczy sie naruszeniem stosu — to wynik pomiaru, nie blad programu.
 
 use ark_bls12_377::{Bls12_377, Fq, Fq12, Fr, G1Affine, G1Projective, G2Affine};
 use ark_ec::pairing::{MillerLoopOutput, Pairing};
@@ -57,6 +62,7 @@ fn fr(b: &[u8]) -> Fr {
 }
 
 /// Dwa niezerowe elementy Fq do mikropomiarow (wspolrzedne alpha).
+#[inline(never)]
 fn sample_fq() -> (Fq, Fq) {
     let p = g1(&VK_ALPHA_G1);
     (*p.x().expect("x"), *p.y().expect("y"))
@@ -64,32 +70,65 @@ fn sample_fq() -> (Fq, Fq) {
 
 // --- Instrukcje ---
 
-/// e(A, B) * e(-vk_x, gamma) * e(-C, delta) * e(-alpha, beta) == 1
-fn verify_full() -> ProgramResult {
-    cp("start");
-    let a = g1(&PROOF_A);
-    let b = g2(&PROOF_B);
-    let c = g1(&PROOF_C);
-    let alpha = g1(&VK_ALPHA_G1);
-    let beta = g2(&VK_BETA_G2);
-    let gamma = g2(&VK_GAMMA_G2);
-    let delta = g2(&VK_DELTA_G2);
-    cp("po deserializacji (bez walidacji)");
+/// Punkty weryfikacji na stercie (stos SBF: 4 KB na ramke funkcji).
+struct Points {
+    a: G1Affine,
+    b: G2Affine,
+    c: G1Affine,
+    alpha: G1Affine,
+    beta: G2Affine,
+    gamma: G2Affine,
+    delta: G2Affine,
+}
 
+#[inline(never)]
+fn load_points() -> Box<Points> {
+    Box::new(Points {
+        a: g1(&PROOF_A),
+        b: g2(&PROOF_B),
+        c: g1(&PROOF_C),
+        alpha: g1(&VK_ALPHA_G1),
+        beta: g2(&VK_BETA_G2),
+        gamma: g2(&VK_GAMMA_G2),
+        delta: g2(&VK_DELTA_G2),
+    })
+}
+
+#[inline(never)]
+fn compute_vk_x() -> Box<G1Affine> {
     let mut vk_x: G1Projective = g1(VK_IC[0]).into_group();
     for (i, input) in INPUTS.iter().enumerate() {
         vk_x += g1(VK_IC[i + 1]).mul_bigint(fr(input).into_bigint());
     }
-    let vk_x = vk_x.into_affine();
+    Box::new(vk_x.into_affine())
+}
+
+#[inline(never)]
+fn miller_4(p: &Points, vk_x: &G1Affine) -> Box<MillerLoopOutput<Bls12_377>> {
+    Box::new(Bls12_377::multi_miller_loop(
+        [p.a, -*vk_x, -p.c, -p.alpha],
+        [p.b, p.gamma, p.delta, p.beta],
+    ))
+}
+
+#[inline(never)]
+fn final_exp_is_one(ml: &MillerLoopOutput<Bls12_377>) -> Option<bool> {
+    Bls12_377::final_exponentiation(*ml).map(|fe| fe.0 == Fq12::one())
+}
+
+/// e(A, B) * e(-vk_x, gamma) * e(-C, delta) * e(-alpha, beta) == 1
+#[inline(never)]
+fn verify_full() -> ProgramResult {
+    cp("start");
+    let p = load_points();
+    cp("po deserializacji (bez walidacji)");
+    let vk_x = compute_vk_x();
     cp("po vk_x");
-
-    let ml = Bls12_377::multi_miller_loop([a, -vk_x, -c, -alpha], [b, gamma, delta, beta]);
+    let ml = miller_4(&p, &vk_x);
     cp("po petli Millera (4 pary)");
-
-    let fe = Bls12_377::final_exponentiation(ml).ok_or(ProgramError::Custom(2))?;
+    let ok = final_exp_is_one(&ml).ok_or(ProgramError::Custom(2))?;
     cp("po potegowaniu koncowym");
-
-    if fe.0 != Fq12::one() {
+    if !ok {
         msg!("dowod NIEWAZNY");
         return Err(ProgramError::Custom(3));
     }
@@ -102,6 +141,7 @@ const N_FQ12: usize = 5;
 const N_G1: usize = 20;
 const N_INV: usize = 5;
 
+#[inline(never)]
 fn micro_fq_mul() -> ProgramResult {
     let (a, b) = sample_fq();
     cp("fq_mul start");
@@ -110,16 +150,18 @@ fn micro_fq_mul() -> ProgramResult {
         x = black_box(x) * b;
     }
     cp("fq_mul koniec");
-    black_box(x);
+    let _ = black_box(x);
     msg!("ops: {}", N_FQ_MUL);
     Ok(())
 }
 
+#[inline(never)]
 fn sample_fq12() -> Fq12 {
     let (a, b) = sample_fq();
     Fq12::from_base_prime_field(a) + Fq12::from_base_prime_field(b).double()
 }
 
+#[inline(never)]
 fn micro_fq12_mul() -> ProgramResult {
     let f = sample_fq12();
     let g = f.square();
@@ -129,11 +171,12 @@ fn micro_fq12_mul() -> ProgramResult {
         x = black_box(x) * g;
     }
     cp("fq12_mul koniec");
-    black_box(x);
+    let _ = black_box(x);
     msg!("ops: {}", N_FQ12);
     Ok(())
 }
 
+#[inline(never)]
 fn micro_fq12_square() -> ProgramResult {
     let f = sample_fq12();
     cp("fq12_square start");
@@ -142,11 +185,12 @@ fn micro_fq12_square() -> ProgramResult {
         x = black_box(x).square();
     }
     cp("fq12_square koniec");
-    black_box(x);
+    let _ = black_box(x);
     msg!("ops: {}", N_FQ12);
     Ok(())
 }
 
+#[inline(never)]
 fn micro_g1() -> ProgramResult {
     let g = G1Affine::generator().into_group();
     let h = g.double();
@@ -161,11 +205,12 @@ fn micro_g1() -> ProgramResult {
         y = black_box(y) + h;
     }
     cp("g1_add koniec");
-    black_box((x, y));
+    let _ = black_box((x, y));
     msg!("ops: {}", N_G1);
     Ok(())
 }
 
+#[inline(never)]
 fn micro_fq_inverse() -> ProgramResult {
     let (a, _) = sample_fq();
     cp("fq_inverse start");
@@ -174,30 +219,33 @@ fn micro_fq_inverse() -> ProgramResult {
         x = black_box(x).inverse().expect("niezerowy");
     }
     cp("fq_inverse koniec");
-    black_box(x);
+    let _ = black_box(x);
     msg!("ops: {}", N_INV);
     Ok(())
 }
 
+#[inline(never)]
 fn micro_miller_1() -> ProgramResult {
     let a = g1(&PROOF_A);
     let b = g2(&PROOF_B);
     cp("miller_1 start");
     let ml = Bls12_377::multi_miller_loop([a], [b]);
     cp("miller_1 koniec");
-    black_box(ml);
+    let _ = black_box(ml);
     Ok(())
 }
 
+#[inline(never)]
 fn micro_final_exp() -> ProgramResult {
     let (a, _) = sample_fq();
     cp("final_exp start");
     let fe = Bls12_377::final_exponentiation(MillerLoopOutput(Fq12::from_base_prime_field(a)));
     cp("final_exp koniec");
-    black_box(fe);
+    let _ = black_box(fe);
     Ok(())
 }
 
+#[inline(never)]
 fn validate_proof() -> ProgramResult {
     cp("walidacja start");
     let a = G1Affine::deserialize_uncompressed(&PROOF_A[..]).map_err(|_| ProgramError::Custom(4))?;
@@ -206,7 +254,7 @@ fn validate_proof() -> ProgramResult {
     cp("walidacja: B (G2) koniec");
     let c = G1Affine::deserialize_uncompressed(&PROOF_C[..]).map_err(|_| ProgramError::Custom(4))?;
     cp("walidacja: C (G1) koniec");
-    black_box((a, b, c));
+    let _ = black_box((a, b, c));
     Ok(())
 }
 
