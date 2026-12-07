@@ -21,7 +21,7 @@ use ark_ec::pairing::Pairing;
 use ark_groth16::Groth16;
 use ark_relations::r1cs::{ConstraintSynthesizer, ConstraintSystem};
 use ark_serialize::{CanonicalSerialize, Compress};
-use ark_snark::{CircuitSpecificSetupSNARK, SNARK};
+use ark_snark::SNARK;
 use ark_std::rand::{rngs::StdRng, SeedableRng};
 use circom::{read_r1cs, read_wtns, CircomCircuit};
 use serde_json::json;
