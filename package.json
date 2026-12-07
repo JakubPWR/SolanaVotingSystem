@@ -11,6 +11,8 @@
     "build:circuit": "cd circuits && npm run build",
     "setup:ceremony": "cd circuits && npm run setup",
     "generate:proof": "npx ts-node scripts/generate-proof.ts",
+    "bench:prove": "ts-node --transpile-only --files -P ./tsconfig.json scripts/bench/prove-bench.ts",
+    "bench:aggregate": "ts-node --transpile-only --files -P ./tsconfig.json scripts/bench/aggregate.ts",
     "relayer": "ts-node --files -P ./tsconfig.json relayer/server.ts",
     "demo": "ts-node --files -P ./tsconfig.json app/src/index.ts",
     "demo:attacks": "ts-node --files -P ./tsconfig.json app/src/attacks.ts",
