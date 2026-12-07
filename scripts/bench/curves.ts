@@ -2,9 +2,10 @@
  * curves.ts — warianty krzywych porownywane w czesci badawczej.
  *
  * Kazdy wariant ma wlasny katalog z artefaktami obwodu (.wasm, .zkey, .r1cs,
- * verification_key.json). Na razie jest tylko BN254 (obecny stan projektu,
- * artefakty z `bash circuits/setup-circuit.sh`). BLS12-381 i BLS12-377 dojda
- * w kolejnych krokach, kazdy we wlasnym katalogu `circuits/build-<krzywa>/`.
+ * verification_key.json):
+ *   bn254     — obecny stan projektu, artefakty z `bash circuits/setup-circuit.sh` (circuits/build/),
+ *   bls12381  — artefakty z `bash circuits/setup-variant.sh bls12381` (circuits/build-bls12381/).
+ * BLS12-377 dojdzie w kolejnym kroku (prover arkworks, nie snarkjs).
  */
 
 import * as path from "path";
@@ -16,6 +17,8 @@ export interface CurveVariant {
   label: string;
   /** Rzad ciala skalarow r (wszystkie sygnaly obwodu sa modulo r). */
   scalarModulus: bigint;
+  /** Nazwa krzywej w snarkjs/ffjavascript (getCurveFromName). */
+  snarkjsCurve: string;
   /** Liczba bajtow jednej wspolrzednej punktu (cialo bazowe Fq): 32 dla BN254, 48 dla BLS12-x. */
   fieldBytes: number;
   wasm: string;
@@ -43,8 +46,17 @@ export const VARIANTS: Record<string, CurveVariant> = {
     scalarModulus: BigInt(
       "21888242871839275222246405745257275088548364400416034343698204186575808495617"
     ),
+    snarkjsCurve: "bn128",
     fieldBytes: 32,
     ...artifacts("build"),
+  },
+  bls12381: {
+    id: "bls12381",
+    label: "BLS12-381",
+    scalarModulus: BigInt("0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001"),
+    snarkjsCurve: "bls12381",
+    fieldBytes: 48,
+    ...artifacts("build-bls12381"),
   },
 };
 

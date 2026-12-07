@@ -13,6 +13,8 @@
     "generate:proof": "npx ts-node scripts/generate-proof.ts",
     "bench:prove": "ts-node --transpile-only --files -P ./tsconfig.json scripts/bench/prove-bench.ts",
     "bench:aggregate": "ts-node --transpile-only --files -P ./tsconfig.json scripts/bench/aggregate.ts",
+    "bench:check-poseidon": "ts-node --transpile-only --files -P ./tsconfig.json scripts/bench/poseidon-generic.check.ts",
+    "setup:variant": "bash circuits/setup-variant.sh",
     "relayer": "ts-node --files -P ./tsconfig.json relayer/server.ts",
     "demo": "ts-node --files -P ./tsconfig.json app/src/index.ts",
     "demo:attacks": "ts-node --files -P ./tsconfig.json app/src/attacks.ts",

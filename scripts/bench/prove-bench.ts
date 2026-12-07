@@ -118,9 +118,9 @@ async function proveOnce(v: CurveVariant, input: CircuitInput, vkey: unknown, si
 }
 
 /** Czas zbudowania krzywej (moduly WASM ffjavascript i, w trybie multi, workery). */
-async function timeCurveInit(singleThread: boolean): Promise<number> {
+async function timeCurveInit(v: CurveVariant, singleThread: boolean): Promise<number> {
   const t0 = performance.now();
-  const curve = await snarkjs.curves.getCurveFromName("bn128", { singleThread });
+  const curve = await snarkjs.curves.getCurveFromName(v.snarkjsCurve, { singleThread });
   const t = performance.now() - t0;
   // W trybie single krzywa nie jest buforowana, wiec od razu ja zwalniamy
   if (singleThread) await curve.terminate();
@@ -211,10 +211,10 @@ async function collectMeta(v: CurveVariant, args: Args) {
 async function childRun(args: Args) {
   const v = getVariant(args.curve);
   const single = args.threads === "single";
-  const input = await buildFixture();
+  const input = await buildFixture(v);
   const vkey = JSON.parse(fs.readFileSync(v.vkey, "utf8"));
 
-  const curveInitMs = await timeCurveInit(single);
+  const curveInitMs = await timeCurveInit(v, single);
   const r = await proveOnce(v, input, vkey, single);
   await terminateCurves();
   process.stdout.write("BENCH_RESULT " + JSON.stringify({ ...r, curveInitMs }) + "\n");
@@ -249,7 +249,7 @@ async function main() {
 
   const v = getVariant(args.curve);
   for (const f of [v.wasm, v.zkey, v.vkey, v.r1cs]) {
-    if (!fs.existsSync(f)) throw new Error(`Brak pliku ${f}. Uruchom najpierw: bash circuits/setup-circuit.sh`);
+    if (!fs.existsSync(f)) throw new Error(`Brak pliku ${f}. Uruchom najpierw setup: bash circuits/setup-circuit.sh (bn254) albo bash circuits/setup-variant.sh ${v.id}`);
   }
 
   fs.mkdirSync(args.out, { recursive: true });
@@ -260,7 +260,7 @@ async function main() {
   // Inicjalizacje krzywej trzeba zmierzyc PRZED collectMeta: odczyt .r1cs tez buduje
   // krzywa i zostawia ja w pamieci podrecznej (wtedy pomiar dalby ~0 ms).
   const single = args.threads === "single";
-  const warmCurveInitMs = args.mode === "warm" ? await timeCurveInit(single) : undefined;
+  const warmCurveInitMs = args.mode === "warm" ? await timeCurveInit(v, single) : undefined;
 
   const meta = await collectMeta(v, args);
   write(meta);
@@ -282,7 +282,7 @@ async function main() {
   if (args.mode === "cold") {
     for (let i = 1; i <= args.runs; i++) report(i, false, spawnChild(args));
   } else {
-    const input = await buildFixture();
+    const input = await buildFixture(v);
     const vkey = JSON.parse(fs.readFileSync(v.vkey, "utf8"));
     const curveInitMs = warmCurveInitMs!;
     write({ type: "curveInit", curve: v.id, threads: args.threads, curveInitMs });

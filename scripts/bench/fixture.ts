@@ -6,13 +6,15 @@
  * a nie losowane. Dzieki temu roznice czasow wynikaja z wariantu (krzywej),
  * a nie z danych.
  *
- * Uwaga: hash drzewa to Poseidon z circomlibjs ze stalymi dla BN254. Dla innych
- * krzywych trzeba bedzie podac funkcje hashujaca zgodna z danym obwodem.
+ * Hash drzewa musi liczyc w tym samym ciele co obwod: dla BN254 Poseidon z circomlibjs,
+ * dla innych krzywych ten sam algorytm modulo r danej krzywej (poseidon-generic.ts).
  */
 
 import * as crypto from "crypto";
 import { MerkleTree, HashFn } from "../merkle-tree";
 import { getPoseidonHasher } from "../poseidon";
+import { makePoseidon } from "./poseidon-generic";
+import type { CurveVariant } from "./curves";
 import { TREE_LEVELS } from "../circuit-params";
 
 /** Liczba zarejestrowanych wyborcow w drzewie (pojemnosc drzewa: 2^TREE_LEVELS = 64). */
@@ -36,8 +38,13 @@ export interface CircuitInput {
   vote_id: string;
 }
 
-export async function buildFixture(hash?: HashFn): Promise<CircuitInput> {
-  const h = hash ?? (await getPoseidonHasher());
+/** Poseidon zgodny z obwodem danego wariantu. */
+export async function hasherFor(v: CurveVariant): Promise<HashFn> {
+  return v.id === "bn254" ? getPoseidonHasher() : makePoseidon(v.scalarModulus);
+}
+
+export async function buildFixture(v: CurveVariant): Promise<CircuitInput> {
+  const h = await hasherFor(v);
 
   const privKeys = Array.from({ length: FIXTURE_VOTERS }, (_, i) =>
     deterministicField(`anonvote-bench/voter/${i}`)
