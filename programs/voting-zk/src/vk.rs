@@ -74,6 +74,19 @@ mod tests {
     }
 
     #[test]
+    fn porownanie_bajtow_big_endian_dziala_jak_porownanie_liczb() {
+        // r - 1 < r, r == r (odrzucone), r + 1 > r (odrzucone)
+        let mut r_minus_1 = BN254_SCALAR_MODULUS;
+        r_minus_1[31] -= 1;
+        let mut r_plus_1 = BN254_SCALAR_MODULUS;
+        r_plus_1[31] += 1;
+        assert!(r_minus_1 < BN254_SCALAR_MODULUS);
+        assert!(!(BN254_SCALAR_MODULUS < BN254_SCALAR_MODULUS));
+        assert!(!(r_plus_1 < BN254_SCALAR_MODULUS));
+        assert!(!([0xff; 32] < BN254_SCALAR_MODULUS));
+    }
+
+    #[test]
     fn vote_id_zawsze_mniejszy_od_modulu_pola() {
         let id = vote_id_from_poll(&Pubkey::new_from_array([0xff; 32]));
         assert!(id < BN254_SCALAR_MODULUS);
@@ -153,6 +166,20 @@ fn negate_g1(point: &[u8; 64]) -> [u8; 64] {
 /// `public_inputs` w kolejnosci snarkjs (najpierw outputs, potem public inputs):
 ///   [nullifier, vote_commitment, merkle_root, vote_id]
 pub fn verify_proof(proof_bytes: &[u8; 256], public_inputs: &[[u8; 32]; N_PUBLIC]) -> Result<bool> {
+    // Krok 0: kazde wejscie publiczne musi byc < r.
+    //
+    // Syscall mnozenia (alt_bn128_multiplication) przyjmuje dowolna 32-bajtowa liczbe
+    // i liczy ja modulo r, bo r * P = 0 dla kazdego punktu. Wejscia x i x + k*r daja
+    // wiec to samo vk_x i ten sam dowod przechodzi. Program uzywa jednak SUROWYCH
+    // bajtow nullifiera jako seeda PDA konta nullifiera: x + r to inny adres, wiec bez
+    // tego sprawdzenia wyborca moglby glosowac kilka razy: x + k*r miesci sie w 32 bajtach
+    // dla k = 0..4 (r ~ 0,19 * 2^256), a przy malym x takze dla k = 5.
+    // To samo dla vote_commitment: commitment + r przechodzi, ale nie da sie go ujawnic.
+    // Tablice bajtow big-endian tej samej dlugosci porownuja sie jak liczby.
+    for input in public_inputs.iter() {
+        require!(*input < BN254_SCALAR_MODULUS, VotingError::PublicInputOutOfField);
+    }
+
     let proof = Groth16Proof::from_bytes(proof_bytes);
 
     // Krok 1: vk_x = IC[0] + sum( IC[i+1] * input[i] )

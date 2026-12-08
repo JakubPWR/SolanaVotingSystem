@@ -5,6 +5,7 @@
  *   - initialize_poll: tworzenie Poll account (z terminami i flaga manual_close)
  *   - cast_vote: odrzucanie zlego roota / falszywego dowodu, prawdziwy dowod z obcego portfela
  *   - end_voting: konczy przyjmowanie glosow, tylko organizator
+ *   - wejscia publiczne >= r: ten sam dowod z nullifier + r / commitment + r jest odrzucany
  * Terminy, finalizacja i zwrot pieniedzy: tests/deadlines.test.ts
  */
 
@@ -15,6 +16,8 @@ import { assert } from "chai";
 import * as crypto from "crypto";
 import { pollAddress } from "../scripts/poll-address";
 import { chainNow, pollPhase, waitForChainTime } from "../scripts/poll-phase";
+import { FIELD_R } from "../scripts/poseidon";
+import { hexToBytes32 } from "../scripts/proof-format";
 import {
   NULLIFIER_ACCOUNT_LEN, PollWithVote, TX_FEE, expectError, fundedKeypair, openPollAndProve,
   refundPerVote, terminateSnarkjs, txFee,
@@ -238,6 +241,38 @@ describe("voting-zk", () => {
       }
       const poll = await program.account.poll.fetch(f.pollPda);
       assert.equal(poll.totalVotes.toNumber(), 1);
+    });
+
+    // Atak: x i x + r to dla krzywej ta sama liczba (r * P = 0), wiec dowod przechodzi
+    // weryfikacje, ale surowe bajty x + r to inny seed PDA nullifiera = drugi glos.
+    /** Ten sam dowod, ale nullifier albo commitment powiekszony o r. */
+    function plusR(f: PollWithVote, field: "nullifier" | "voteCommitment"): PollWithVote {
+      const shifted = hexToBytes32(BigInt("0x" + Buffer.from(f.proof[field]).toString("hex")) + FIELD_R);
+      const proof = { ...f.proof, [field]: shifted };
+      const nullifierPda = anchor.web3.PublicKey.findProgramAddressSync(
+        [Buffer.from("nullifier"), f.pollPda.toBuffer(), Buffer.from(proof.nullifier)],
+        program.programId,
+      )[0];
+      return { ...f, proof, nullifierPda };
+    }
+
+    it("ATAK: ten sam dowod z nullifier + r jest odrzucany (PublicInputOutOfField)", async () => {
+      const conn = provider.connection;
+      const f = await openPollAndProve(program, 64 * (await refundPerVote(conn)));
+      await castFrom(await fundedKeypair(conn), f);
+
+      await expectError(castFrom(await fundedKeypair(conn), plusR(f, "nullifier")), "PublicInputOutOfField");
+      const poll = await program.account.poll.fetch(f.pollPda);
+      assert.equal(poll.totalVotes.toNumber(), 1, "drugi glos przez nullifier + r nie moze przejsc");
+    });
+
+    it("ATAK: dowod z vote_commitment + r jest odrzucany (PublicInputOutOfField)", async () => {
+      const conn = provider.connection;
+      const f = await openPollAndProve(program, 64 * (await refundPerVote(conn)));
+
+      await expectError(castFrom(await fundedKeypair(conn), plusR(f, "voteCommitment")), "PublicInputOutOfField");
+      const poll = await program.account.poll.fetch(f.pollPda);
+      assert.equal(poll.totalVotes.toNumber(), 0);
     });
   });
 });

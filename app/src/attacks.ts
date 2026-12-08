@@ -12,7 +12,7 @@
 import * as anchor from "@coral-xyz/anchor";
 import { ComputeBudgetProgram, Connection, Keypair, PublicKey } from "@solana/web3.js";
 import { MerkleTree, generateVoteProof, hexToBytes32, TREE_LEVELS, VoteProof } from "../../scripts/generate-proof";
-import { getPoseidonHasher } from "../../scripts/poseidon";
+import { FIELD_R, getPoseidonHasher } from "../../scripts/poseidon";
 import { createVoterIdentity, generatePrivKey, VoterIdentity } from "../../scripts/voter";
 import { relayReveal, relayVote } from "../../scripts/relayer-client";
 import { createReceipt } from "../../scripts/vote-receipt";
@@ -119,6 +119,13 @@ async function main() {
     // ---------------- faza glosowania ----------------
     await attack("Podwojny glos: Alicja wysyla ten sam dowod drugi raz", /already in use/, () =>
       relayVote(relayer.url, A.pda, alicja.proof));
+
+    await attack("Podwojny glos przez nullifier + r (ta sama liczba dla krzywej, inny adres konta)", /PublicInputOutOfField/, () => {
+      // r * P = 0, wiec dowod z nullifier + r przechodzi weryfikacje parowaniem;
+      // surowe bajty to jednak inny seed PDA nullifiera — bez sprawdzenia < r byloby to drugie konto
+      const shifted = hexToBytes32(BigInt("0x" + hex(alicja.proof.nullifier)) + FIELD_R);
+      return castDirect(program, A, { ...alicja.proof, nullifier: shifted });
+    });
 
     await attack("Osoba spoza listy: wlasny klucz + cudza sciezka w drzewie", /Error in template|Assert Failed|constraint/i, async () => {
       const outsider = createVoterIdentity(hash);

@@ -42,4 +42,6 @@ pub enum VotingError {
     NotFinalized,
     #[msg("Konto nie jest nullifierem tego glosowania")]
     InvalidNullifierAccount,
+    #[msg("Wejscie publiczne dowodu nie jest poprawnym elementem pola BN254 (>= modul r)")]
+    PublicInputOutOfField,
 }
