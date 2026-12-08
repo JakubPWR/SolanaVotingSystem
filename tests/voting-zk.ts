@@ -30,8 +30,11 @@ describe("voting-zk", () => {
   const authority = provider.wallet;
 
   // Pomocnicze dane (losowy root — dowody i tak sa falszywe w tych testach)
-  const merkleRoot = Array.from(crypto.randomBytes(32));
-  const differentRoot = Array.from(crypto.randomBytes(32));
+  /** Losowy element pola: 31 losowych bajtow < 2^248 < r (pelne 32 bajty sa >= r w ok. 81% przypadkow). */
+  const randomField = () => [0, ...crypto.randomBytes(31)];
+
+  const merkleRoot = randomField();
+  const differentRoot = randomField();
 
   const POLL_ID = new anchor.BN(1);
   let pollPda: anchor.web3.PublicKey;
@@ -60,13 +63,13 @@ describe("voting-zk", () => {
 
   /** cast_vote z falszywym (zerowym) dowodem — do testow odrzucania. */
   const castFake = (root: number[]) => {
-    const nullifier = Array.from(crypto.randomBytes(32));
+    const nullifier = randomField();
     const [nullifierPda] = anchor.web3.PublicKey.findProgramAddressSync(
       [Buffer.from("nullifier"), pollPda.toBuffer(), Buffer.from(nullifier)],
       program.programId
     );
     return program.methods
-      .castVote(Array.from(new Uint8Array(256)), nullifier, root, Array.from(crypto.randomBytes(32)))
+      .castVote(Array.from(new Uint8Array(256)), nullifier, root, randomField())
       .accounts({
         payer:            authority.publicKey,
         poll:             pollPda,
