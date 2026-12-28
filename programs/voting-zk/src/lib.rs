@@ -151,17 +151,14 @@ pub mod voting_zk {
 
         // --- Zapisz commitment glosu ---
         poll.vote_commitments.push(vote_commitment);
-        poll.total_votes += 1;
+        poll.total_votes = checked_add(poll.total_votes, 1)?;
 
         // --- Zwrot kosztow dla platnika z depozytu Poll ---
         // Platnik (wyborca albo relayer) zaplacil oplate za podpis i rent konta
         // nullifiera. Brak depozytu NIE blokuje glosu — zwrot jest wtedy mniejszy albo zerowy.
-        let owed   = Rent::get()?.minimum_balance(NullifierAccount::LEN) + TX_FEE_REFUND;
-        let refund = refund_payer(
-            &poll.to_account_info(),
-            &ctx.accounts.payer.to_account_info(),
-            owed,
-        )?;
+        let nullifier_rent = Rent::get()?.minimum_balance(NullifierAccount::LEN);
+        let owed   = checked_add(nullifier_rent, TX_FEE_REFUND)?;
+        let refund = refund_payer(poll, &ctx.accounts.payer, owed)?;
 
         emit!(VoteCast {
             poll:            poll.key(),
@@ -223,17 +220,13 @@ pub mod voting_zk {
 
         poll.revealed |= 1u64 << index;
         if vote == 1 {
-            poll.votes_yes += 1;
+            poll.votes_yes = checked_add(poll.votes_yes, 1)?;
         } else {
-            poll.votes_no += 1;
+            poll.votes_no = checked_add(poll.votes_no, 1)?;
         }
 
         // Ujawnienie nie tworzy konta — zwracamy tylko oplate za podpis
-        let refund = refund_payer(
-            &poll.to_account_info(),
-            &ctx.accounts.payer.to_account_info(),
-            TX_FEE_REFUND,
-        )?;
+        let refund = refund_payer(poll, &ctx.accounts.payer, TX_FEE_REFUND)?;
 
         emit!(VoteRevealed {
             poll: poll.key(),
@@ -301,7 +294,8 @@ pub mod voting_zk {
             Phase::Voting | Phase::Reveal => return err!(VotingError::RevealNotEnded),
         }
 
-        let unrevealed = poll.total_votes - poll.votes_yes - poll.votes_no;
+        let counted    = checked_add(poll.votes_yes, poll.votes_no)?;
+        let unrevealed = checked_sub(poll.total_votes, counted)?;
         poll.vote_commitments = Vec::new();
         poll.finalized = true;
 
@@ -311,8 +305,7 @@ pub mod voting_zk {
         poll_info.realloc(Poll::FINAL_LEN, false)?;
         let keep     = Rent::get()?.minimum_balance(Poll::FINAL_LEN);
         let returned = poll_info.lamports().saturating_sub(keep);
-        **poll_info.try_borrow_mut_lamports()? -= returned;
-        **ctx.accounts.authority.to_account_info().try_borrow_mut_lamports()? += returned;
+        move_lamports(&poll_info, &ctx.accounts.authority.to_account_info(), returned)?;
 
         emit!(PollFinalized {
             poll:      poll.key(),
@@ -340,31 +333,27 @@ pub mod voting_zk {
         let mut closed   = 0u32;
         let mut returned = 0u64;
         for info in ctx.remaining_accounts.iter() {
-            // Musi byc kontem NullifierAccount tego programu (wlasciciel + dyskryminator)...
-            require!(info.owner == &crate::ID && info.is_writable, VotingError::InvalidNullifierAccount);
-            let acc = {
-                let data = info.try_borrow_data()?;
-                NullifierAccount::try_deserialize(&mut &data[..])
-                    .map_err(|_| error!(VotingError::InvalidNullifierAccount))?
-            };
-            // ...i to dokladnie nullifierem TEGO glosowania
-            let expected = Pubkey::create_program_address(
-                &[b"nullifier", poll_key.as_ref(), &acc.nullifier, &[acc.bump]],
+            require!(info.is_writable, VotingError::InvalidNullifierAccount);
+            // Account::try_from sprawdza wlasciciela (ten program) i dyskryminator
+            // (typ NullifierAccount), zanim odczytamy jakiekolwiek dane...
+            let acc = Account::<NullifierAccount>::try_from(info)
+                .map_err(|_| error!(VotingError::InvalidNullifierAccount))?;
+            // ...a adres musi byc nullifierem TEGO glosowania. find_program_address sam
+            // liczy kanoniczny bump — nie ufamy wartosci zapisanej w koncie.
+            let (expected, bump) = Pubkey::find_program_address(
+                &[b"nullifier", poll_key.as_ref(), &acc.nullifier],
                 &crate::ID,
-            )
-            .map_err(|_| error!(VotingError::InvalidNullifierAccount))?;
+            );
             require_keys_eq!(expected, info.key(), VotingError::InvalidNullifierAccount);
+            require!(bump == acc.bump, VotingError::InvalidNullifierAccount);
 
             // Zamkniecie jak `close = ...` w Anchorze: lamporty do organizatora,
             // konto oddane System Programowi i wyzerowane.
             let lamports = info.lamports();
-            **authority.try_borrow_mut_lamports()? += lamports;
-            **info.try_borrow_mut_lamports()? = 0;
-            info.assign(&system_program::ID);
-            info.realloc(0, false)?;
+            acc.close(authority.clone())?;
 
-            returned += lamports;
-            closed += 1;
+            returned = checked_add(returned, lamports)?;
+            closed   = closed.checked_add(1).ok_or(VotingError::ArithmeticOverflow)?;
         }
 
         emit!(NullifiersClosed {
@@ -380,21 +369,48 @@ pub mod voting_zk {
 pub const PHASE_VOTING: u8 = 0;
 pub const PHASE_REVEAL: u8 = 1;
 
+/// a + b z bledem zamiast przepelnienia. `overflow-checks` w Cargo.toml tez by je
+/// wykryl, ale jako panike — tu blad jest nazwany i nie zalezy od profilu kompilacji.
+fn checked_add(a: u64, b: u64) -> Result<u64> {
+    a.checked_add(b).ok_or_else(|| error!(VotingError::ArithmeticOverflow))
+}
+
+/// a - b z bledem zamiast zejscia ponizej zera.
+fn checked_sub(a: u64, b: u64) -> Result<u64> {
+    a.checked_sub(b).ok_or_else(|| error!(VotingError::ArithmeticOverflow))
+}
+
+/// Przenosi lamporty miedzy kontami. `from` musi nalezec do programu (tylko wtedy
+/// program moze zmniejszyc jego saldo — pilnuje tego runtime); `to` moze byc dowolne.
+fn move_lamports<'info>(
+    from:   &AccountInfo<'info>,
+    to:     &AccountInfo<'info>,
+    amount: u64,
+) -> Result<()> {
+    let from_after = checked_sub(from.lamports(), amount)?;
+    let to_after   = checked_add(to.lamports(), amount)?;
+    **from.try_borrow_mut_lamports()? = from_after;
+    **to.try_borrow_mut_lamports()?   = to_after;
+    Ok(())
+}
+
 /// Przesuwa do `owed` lamportow z depozytu Poll do platnika, nigdy nie schodzac
 /// ponizej rentu Poll. Zwraca faktycznie zwrocona kwote (moze byc 0).
+///
+/// Typy `Account<Poll>` i `Signer` (zamiast golych AccountInfo) gwarantuja, ze wlasciciel
+/// i typ konta oraz podpis platnika zostaly juz sprawdzone przez Anchora.
 fn refund_payer<'info>(
-    poll:  &AccountInfo<'info>,
-    payer: &AccountInfo<'info>,
+    poll:  &Account<'info, Poll>,
+    payer: &Signer<'info>,
     owed:  u64,
 ) -> Result<u64> {
-    let reserve   = Rent::get()?.minimum_balance(poll.data_len());
-    let available = poll.lamports().saturating_sub(reserve);
+    let poll_info = poll.to_account_info();
+    let reserve   = Rent::get()?.minimum_balance(poll_info.data_len());
+    let available = poll_info.lamports().saturating_sub(reserve);
     let refund    = owed.min(available);
     if refund > 0 {
-        // Poll nalezy do programu, wiec program moze bezposrednio zmniejszyc
-        // jego saldo; zwiekszyc saldo mozna dowolnemu kontu.
-        **poll.try_borrow_mut_lamports()?  -= refund;
-        **payer.try_borrow_mut_lamports()? += refund;
+        // from == to jest niemozliwe: Poll jest PDA, a payer podpisuje kluczem
+        move_lamports(&poll_info, &payer.to_account_info(), refund)?;
     }
     Ok(refund)
 }
@@ -472,7 +488,8 @@ pub struct EndPhase<'info> {
     #[account(
         mut,
         seeds = [b"poll", authority.key().as_ref(), &poll.poll_id.to_le_bytes()],
-        bump  = poll.bump
+        bump  = poll.bump,
+        has_one = authority
     )]
     pub poll: Account<'info, Poll>,
 }
@@ -485,7 +502,8 @@ pub struct FinalizePoll<'info> {
     #[account(
         mut,
         seeds = [b"poll", poll.authority.as_ref(), &poll.poll_id.to_le_bytes()],
-        bump  = poll.bump
+        bump  = poll.bump,
+        has_one = authority
     )]
     pub poll: Account<'info, Poll>,
 
@@ -502,7 +520,8 @@ pub struct CloseNullifiers<'info> {
 
     #[account(
         seeds = [b"poll", poll.authority.as_ref(), &poll.poll_id.to_le_bytes()],
-        bump  = poll.bump
+        bump  = poll.bump,
+        has_one = authority
     )]
     pub poll: Account<'info, Poll>,
 
@@ -572,4 +591,17 @@ pub struct NullifiersClosed {
     pub closed:   u32,
     /// Lamporty (rent) zwrocone organizatorowi
     pub returned: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dodawanie_i_odejmowanie_na_granicy_u64() {
+        assert_eq!(checked_add(u64::MAX - 1, 1).unwrap(), u64::MAX);
+        assert_eq!(checked_add(u64::MAX, 1).unwrap_err(), error!(VotingError::ArithmeticOverflow));
+        assert_eq!(checked_sub(1, 1).unwrap(), 0);
+        assert_eq!(checked_sub(0, 1).unwrap_err(), error!(VotingError::ArithmeticOverflow));
+    }
 }
