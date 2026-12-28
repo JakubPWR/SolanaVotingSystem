@@ -25,3 +25,8 @@ test = "yarn run ts-mocha -p ./tsconfig.json -t 1000000 'tests/**/*.ts'"
 startup_wait = 5000
 shutdown_wait = 2000
 upgradeable = false
+
+# Konto Poll z 63 glosami — testy limitu 64 glosow (tests/limits.test.ts)
+[[test.validator.account]]
+address = "Bw6u3E6MeRDtroBz4fgrTrDJ142DsRQNeWQHJTSvHAhK"
+filename = "tests/fixtures/poll-63.json"
