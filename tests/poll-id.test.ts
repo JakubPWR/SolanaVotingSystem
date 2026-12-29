@@ -114,7 +114,7 @@ describe("poll_id: wiele glosowan jednego organizatora", () => {
       assert.fail("Obcy nie powinien zakonczyc glosowania");
     } catch (err: any) {
       const text = String(err?.message ?? err) + JSON.stringify(err?.logs ?? []);
-      assert.isTrue(/ConstraintSeeds|seeds constraint|Unauthorized/.test(text), `Nieoczekiwany blad:\n${text}`);
+      assert.isTrue(/ConstraintSeeds|seeds constraint/.test(text), `Nieoczekiwany blad:\n${text}`);
     }
     const p2 = await program.account.poll.fetch(poll2.pollPda);
     assert.equal(pollPhase(p2, await chainNow(provider.connection)), "voting");

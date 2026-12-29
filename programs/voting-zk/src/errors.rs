@@ -6,18 +6,12 @@ pub enum VotingError {
     InvalidProof,
     #[msg("Nieaktualny Merkle root — drzewo wyborcow zostalo zaktualizowane")]
     InvalidMerkleRoot,
-    #[msg("Ten nullifier zostal juz uzyty — nie mozna glosowac dwa razy")]
-    AlreadyVoted,
     #[msg("Glosowanie sie zakonczylo — glosy nie sa juz przyjmowane")]
     VotingEnded,
-    #[msg("Brak uprawnien do tej operacji")]
-    Unauthorized,
     #[msg("Blad operacji kryptograficznej na krzywej BN254")]
     CryptoError,
     #[msg("Przekroczono maksymalna liczbe glosow")]
     PollFull,
-    #[msg("Glosowanie jest juz otwarte")]
-    PollAlreadyOpen,
     #[msg("Glosowanie jeszcze trwa — ujawnianie glosow dopiero po jego zakonczeniu")]
     VotingNotEnded,
     #[msg("Glos musi byc 0 albo 1")]
@@ -42,4 +36,8 @@ pub enum VotingError {
     NotFinalized,
     #[msg("Konto nie jest nullifierem tego glosowania")]
     InvalidNullifierAccount,
+    #[msg("Wejscie publiczne dowodu nie jest poprawnym elementem pola BN254 (>= modul r)")]
+    PublicInputOutOfField,
+    #[msg("Przepelnienie arytmetyczne — licznik albo kwota poza zakresem u64")]
+    ArithmeticOverflow,
 }

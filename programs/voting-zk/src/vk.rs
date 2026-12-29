@@ -74,6 +74,32 @@ mod tests {
     }
 
     #[test]
+    fn porownanie_bajtow_big_endian_dziala_jak_porownanie_liczb() {
+        // r - 1 < r, r == r (odrzucone), r + 1 > r (odrzucone)
+        let mut r_minus_1 = BN254_SCALAR_MODULUS;
+        r_minus_1[31] -= 1;
+        let mut r_plus_1 = BN254_SCALAR_MODULUS;
+        r_plus_1[31] += 1;
+        assert!(r_minus_1 < BN254_SCALAR_MODULUS);
+        assert!(!(BN254_SCALAR_MODULUS < BN254_SCALAR_MODULUS));
+        assert!(!(r_plus_1 < BN254_SCALAR_MODULUS));
+        assert!(!([0xff; 32] < BN254_SCALAR_MODULUS));
+    }
+
+    #[test]
+    fn dlugosc_wejscia_parowania_to_4_pary_g1_g2() {
+        assert_eq!(PAIRING_INPUT_LEN, 4 * (64 + 128));
+    }
+
+    #[test]
+    fn negacja_punktu_dwa_razy_daje_ten_sam_punkt() {
+        assert_ne!(negate_g1(&VK_ALPHA_G1), VK_ALPHA_G1);
+        assert_eq!(negate_g1(&negate_g1(&VK_ALPHA_G1)), VK_ALPHA_G1);
+        // punkt w nieskonczonosci (0, 0) zostaje bez zmian
+        assert_eq!(negate_g1(&[0u8; 64]), [0u8; 64]);
+    }
+
+    #[test]
     fn vote_id_zawsze_mniejszy_od_modulu_pola() {
         let id = vote_id_from_poll(&Pubkey::new_from_array([0xff; 32]));
         assert!(id < BN254_SCALAR_MODULUS);
@@ -147,18 +173,41 @@ fn negate_g1(point: &[u8; 64]) -> [u8; 64] {
 
 // --- Glowna funkcja weryfikacji ---
 
+/// Wejscie parowania: 4 pary (punkt G1 = 64 B, punkt G2 = 128 B).
+const PAIRING_INPUT_LEN: usize = 768;
+
+/// Wynik syscalla, gdy iloczyn parowan == 1 (dowod wazny): liczba 1 na 32 bajtach big-endian.
+const PAIRING_SUCCESS: [u8; 32] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+];
+
 /// Weryfikuje dowod Groth16:
 ///   e(-A, B) * e(alpha, beta) * e(vk_x, gamma) * e(C, delta) == 1
 ///
 /// `public_inputs` w kolejnosci snarkjs (najpierw outputs, potem public inputs):
 ///   [nullifier, vote_commitment, merkle_root, vote_id]
 pub fn verify_proof(proof_bytes: &[u8; 256], public_inputs: &[[u8; 32]; N_PUBLIC]) -> Result<bool> {
+    // Krok 0: kazde wejscie publiczne musi byc < r.
+    //
+    // Syscall mnozenia (alt_bn128_multiplication) przyjmuje dowolna 32-bajtowa liczbe
+    // i liczy ja modulo r, bo r * P = 0 dla kazdego punktu. Wejscia x i x + k*r daja
+    // wiec to samo vk_x i ten sam dowod przechodzi. Program uzywa jednak SUROWYCH
+    // bajtow nullifiera jako seeda PDA konta nullifiera: x + r to inny adres, wiec bez
+    // tego sprawdzenia wyborca moglby glosowac kilka razy: x + k*r miesci sie w 32 bajtach
+    // dla k = 0..4 (r ~ 0,19 * 2^256), a przy malym x takze dla k = 5.
+    // To samo dla vote_commitment: commitment + r przechodzi, ale nie da sie go ujawnic.
+    // Tablice bajtow big-endian tej samej dlugosci porownuja sie jak liczby.
+    for input in public_inputs.iter() {
+        require!(*input < BN254_SCALAR_MODULUS, VotingError::PublicInputOutOfField);
+    }
+
     let proof = Groth16Proof::from_bytes(proof_bytes);
 
     // Krok 1: vk_x = IC[0] + sum( IC[i+1] * input[i] )
     let mut vk_x = VK_IC[0];
-    for (i, input) in public_inputs.iter().enumerate() {
-        let scaled = g1_mul(&VK_IC[i + 1], input)?;
+    for (ic, input) in VK_IC[1..].iter().zip(public_inputs.iter()) {
+        let scaled = g1_mul(ic, input)?;
         vk_x = g1_add(&vk_x, &scaled)?;
     }
 
@@ -166,7 +215,7 @@ pub fn verify_proof(proof_bytes: &[u8; 256], public_inputs: &[[u8; 32]; N_PUBLIC
     let proof_a_neg = negate_g1(&proof.proof_a);
 
     // Krok 3: parowanie 4 par (G1, G2)
-    let mut pairing_input = Vec::with_capacity(4 * (64 + 128));
+    let mut pairing_input = Vec::with_capacity(PAIRING_INPUT_LEN);
     pairing_input.extend_from_slice(&proof_a_neg);
     pairing_input.extend_from_slice(&proof.proof_b);
     pairing_input.extend_from_slice(&VK_ALPHA_G1);
@@ -178,6 +227,5 @@ pub fn verify_proof(proof_bytes: &[u8; 256], public_inputs: &[[u8; 32]; N_PUBLIC
 
     let result = alt_bn128_pairing(&pairing_input).map_err(|_| error!(VotingError::CryptoError))?;
 
-    // 32 bajty; ostatni == 1 gdy iloczyn parowan == 1 (dowod wazny)
-    Ok(result.len() == 32 && result[31] == 1 && result[..31].iter().all(|b| *b == 0))
+    Ok(result.as_slice() == PAIRING_SUCCESS.as_slice())
 }

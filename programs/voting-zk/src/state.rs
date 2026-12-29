@@ -116,3 +116,57 @@ impl NullifierAccount {
         + 32 // nullifier
         + 1; // bump
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn poll(finalized: bool) -> Poll {
+        Poll {
+            authority: Pubkey::default(),
+            poll_id: 1,
+            merkle_root: [0; 32],
+            vote_commitments: Vec::new(),
+            total_votes: 0,
+            votes_yes: 0,
+            votes_no: 0,
+            revealed: 0,
+            voting_ends_at: 100,
+            reveal_ends_at: 200,
+            manual_close: false,
+            finalized,
+            bump: 255,
+        }
+    }
+
+    #[test]
+    fn granice_faz_co_do_sekundy() {
+        let p = poll(false);
+        assert_eq!(p.phase(i64::MIN), Phase::Voting);
+        assert_eq!(p.phase(99), Phase::Voting);
+        assert_eq!(p.phase(100), Phase::Reveal, "voting_ends_at nalezy juz do ujawniania");
+        assert_eq!(p.phase(199), Phase::Reveal);
+        assert_eq!(p.phase(200), Phase::Ended, "reveal_ends_at to juz koniec");
+        assert_eq!(p.phase(i64::MAX), Phase::Ended);
+    }
+
+    #[test]
+    fn finalized_wygrywa_z_czasem() {
+        for now in [0, 99, 100, 199, 200, i64::MAX] {
+            assert_eq!(poll(true).phase(now), Phase::Finalized);
+        }
+    }
+
+    #[test]
+    fn rozmiary_kont_zgadzaja_sie_z_serializacja() {
+        let mut p = poll(false);
+        let mut out = Vec::new();
+        p.try_serialize(&mut out).unwrap();
+        assert_eq!(out.len(), Poll::FINAL_LEN, "puste glosowanie = rozmiar po finalizacji");
+
+        p.vote_commitments = vec![[7; 32]; Poll::MAX_VOTES];
+        out.clear();
+        p.try_serialize(&mut out).unwrap();
+        assert_eq!(out.len(), Poll::LEN, "pelne glosowanie miesci sie co do bajtu");
+    }
+}
