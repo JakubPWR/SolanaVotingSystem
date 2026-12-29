@@ -196,7 +196,8 @@ async function main() {
     await program.methods.endReveal().accounts({ authority: organizer.publicKey, poll: A.pda } as any).rpc();
     await waitForChainTime(connection, (await program.account.poll.fetch(A.pda)).revealEndsAt.toNumber());
 
-    await attack("Finalizacja z przekierowaniem pieniedzy na portfel atakujacego", /ConstraintAddress|address constraint/i, () =>
+    // has_one = authority (sprawdzane przed address) odrzuca zly adres jako pierwsze
+    await attack("Finalizacja z przekierowaniem pieniedzy na portfel atakujacego", /ConstraintHasOne|ConstraintAddress|address constraint/i, () =>
       strangerProgram.methods.finalizePoll()
         .accounts({ caller: stranger.publicKey, poll: A.pda, authority: stranger.publicKey } as any).rpc());
 

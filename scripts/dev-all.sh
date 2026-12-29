@@ -60,6 +60,23 @@ else
   done
 fi
 
+# Przy istniejacej ksiedze (--keep albo walidator juz dzialajacy) solana-test-validator
+# IGNORUJE --bpf-program i laduje program zapisany w ksiedze przy pierwszym starcie.
+# Porownujemy go z aktualnym buildem, zeby nie testowac nieswiadomie starej wersji.
+DEPLOYED="$DEV/deployed.so"
+if solana program dump "$PROGRAM_ID" "$DEPLOYED" -u "$RPC" >/dev/null 2>&1; then
+  if ! cmp -s "$DEPLOYED" target/deploy/voting_zk.so; then
+    echo ""
+    echo "  UWAGA: program na walidatorze ROZNI SIE od target/deploy/voting_zk.so."
+    echo "  Lancuch pochodzi z wczesniejszego uruchomienia (--keep), wiec dziala STARA wersja programu."
+    echo "  Aby uzyc aktualnej: zatrzymaj walidator i uruchom 'npm run dev:all' bez --keep."
+    echo ""
+  fi
+  rm -f "$DEPLOYED"
+else
+  echo "  UWAGA: nie udalo sie odczytac programu $PROGRAM_ID z walidatora."
+fi
+
 echo "[3/5] Relayer na :8787..."
 [[ -f "$DEV/relayer.json" ]] || solana-keygen new --no-bip39-passphrase --silent -o "$DEV/relayer.json" >/dev/null
 solana airdrop 10 "$(solana-keygen pubkey "$DEV/relayer.json")" -u "$RPC" >/dev/null 2>&1 || true
