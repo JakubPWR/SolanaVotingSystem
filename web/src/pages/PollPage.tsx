@@ -168,11 +168,15 @@ function VoterPanel({ poll, chain, reload }: { poll: PollView; chain: ChainState
         Po zakończeniu głosowania wróć tu i <strong>ujawnij głos</strong> — inaczej nie zostanie policzony.
       </div>
     ) : receipt ? (
-      <>
-        <div className="alert warn">Wysyłanie głosu ({voteLabel(receipt.vote)}) zostało przerwane.</div>
-        <div><button className="primary" disabled={busy} onClick={() => doVote(receipt.vote)}>
-          <Busy busy={busy}>Dokończ wysyłanie głosu</Busy></button></div>
-      </>
+      // Paragon zapisuje sie PRZED wyslaniem glosu (voter.ts), wiec w trakcie wysylania
+      // paragon bez sygnatury jest normalny — "przerwane" tylko, gdy nic sie nie dzieje.
+      busy ? null : (
+        <>
+          <div className="alert warn">Wysyłanie głosu ({voteLabel(receipt.vote)}) zostało przerwane.</div>
+          <div><button className="primary" onClick={() => doVote(receipt.vote)}>
+            Dokończ wysyłanie głosu</button></div>
+        </>
+      )
     ) : (
       <>
         <p>Twój wybór:</p>
